@@ -1,0 +1,24 @@
+{
+  "name": "xiepu-twin",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "vue-tsc --noEmit && vite build",
+    "preview": "vite preview --host 0.0.0.0",
+    "test": "node --experimental-strip-types --test scripts/test.mjs"
+  },
+  "dependencies": {
+    "three": "0.178.0",
+    "lucide-vue-next": "0.468.0",
+    "vue": "3.5.21"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "5.2.4",
+    "@types/three": "0.178.1",
+    "typescript": "5.8.3",
+    "vue-tsc": "2.2.12",
+    "vite": "6.4.3"
+  }
+}
