@@ -119,7 +119,7 @@ function marker(key: 'speed' | 'flow', j: number) {
             :title="item.name + ' ' + item.value.toFixed(2) + ' m · 调节水情'"
             @click="emit('settings', 0)"
           >
-            <span class="hex"><component :is="item.icon" /></span>
+            <span class="hud-icon"><component :is="item.icon" /></span>
             <span
               >{{ item.name }}<strong>{{ item.value.toFixed(2) }} <small>m</small></strong></span
             >
@@ -271,13 +271,13 @@ function marker(key: 'speed' | 'flow', j: number) {
       <h3 class="hud-title">闸站汇总</h3>
       <div class="totals">
         <button @click="emit('settings', 1)" title="查看主泵参数">
-          <span class="dial"><Gauge /></span>
+          <span class="hud-icon dial"><Gauge /></span>
           <span
             >泵排流量<strong>{{ number(flow(state)) }} <small>m³/s</small></strong></span
           >
         </button>
         <button @click="emit('settings', 2)" title="查看水闸参数">
-          <span class="dial"><Dam /></span>
+          <span class="hud-icon dial"><Dam /></span>
           <span
             >开启闸孔<strong
               >{{ state.gates.filter((n) => n > 0.001).length }} / {{ state.gates.length }}
@@ -367,36 +367,6 @@ small {
 strong small {
   font-size: 0.7em;
   font-weight: 400;
-}
-.hex,
-.dial {
-  display: grid;
-  place-items: center;
-  flex: none;
-  position: relative;
-  width: 3.16em;
-  aspect-ratio: 1;
-  color: #b1f5ff;
-  background: linear-gradient(135deg, #d3f7ffbc, #3b586375 40%, #c4f6ffba);
-}
-.hex::before,
-.dial::before {
-  content: '';
-  inset: 1px;
-  position: absolute;
-  background: radial-gradient(ellipse at 50% 80%, #67d7fa88, transparent 78%), #173441;
-}
-.hex,
-.hex::before {
-  clip-path: polygon(14% 0, 86% 0, 100% 14%, 100% 86%, 86% 100%, 14% 100%, 0 86%, 0 14%);
-}
-.hex svg,
-.dial svg {
-  z-index: 1;
-  width: 62%;
-  height: 62%;
-  stroke-width: 2;
-  filter: drop-shadow(0 0 5px #70ceff94);
 }
 .totals {
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -713,7 +683,7 @@ select option {
   .totals {
     font-size: 0.92em;
   }
-  .hex {
+  .levels .hud-icon {
     width: 2.58em;
   }
   .dial {

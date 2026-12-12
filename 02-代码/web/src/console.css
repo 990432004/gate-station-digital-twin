@@ -6,7 +6,14 @@ main {
   --aqua: #bdf3ff;
   --accent: #9bf6ff;
   --glass: linear-gradient(115deg, #4d9dae52, transparent 35%), linear-gradient(160deg, #082e36c9, #031b23ce);
-  --light: linear-gradient(137deg, #16b5c4d9, #076980de);
+  --light:
+    radial-gradient(ellipse 57% 19% at 50% 100%, #96f6ffad, transparent),
+    linear-gradient(180deg, #abedff59, #427f9342 50%, #6ecde845);
+  --selected-line: inset 0 1px #bdf3ff9e, inset 0 -2px #bdf3ff, inset 0 0 12px #9addf426;
+  --stripe: linear-gradient(100deg, #8accdf26, #80d4ec0b);
+  --highlight: linear-gradient(100deg, #8aeaff42, #70d7df1a);
+  --ice: #e1fdff;
+  --muted: #bdd8e0;
   --tint: #97e5fa16;
   --line: 1px solid #b5f7ff36;
   --border: 1px solid #a8e9f754;
@@ -314,6 +321,35 @@ main {
   mask-image: linear-gradient(90deg, #fff3, white);
 }
 
+/* Shared instrument badges for monitor cards and the scene readouts. */
+.hud-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  position: relative;
+  width: 3.16em;
+  aspect-ratio: 1;
+  color: #b1f5ff;
+  background: linear-gradient(135deg, #d3f7ffbc, #3b586375 40%, #c4f6ffba);
+}
+.hud-icon::before {
+  content: '';
+  inset: 1px;
+  position: absolute;
+  background: radial-gradient(ellipse at 50% 80%, #67d7fa88, transparent 78%), #173441;
+}
+.hud-icon:not(.dial),
+.hud-icon:not(.dial)::before {
+  clip-path: polygon(14% 0, 86% 0, 100% 14%, 100% 86%, 86% 100%, 14% 100%, 0 86%, 0 14%);
+}
+.hud-icon svg {
+  z-index: 1;
+  width: 62%;
+  height: 62%;
+  stroke-width: 2;
+  filter: drop-shadow(0 0 5px #70ceff94);
+}
+
 /* Site labels retain the live projection and obstruction filtering. */
 .markers .pin {
   font-size: clamp(12px, 0.8vw, 18px);
@@ -393,7 +429,8 @@ main {
   flex-direction: row;
   gap: 0.7em;
 }
-.dashboard .tools .plate {
+.tools .rail.plate,
+.dashboard .tools .compass {
   border-radius: 3px;
   box-shadow: inset 0 0 16px #7deaff1f;
   background: linear-gradient(175deg, #245968ba, #071e27ca);

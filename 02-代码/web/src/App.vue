@@ -2,7 +2,8 @@
 import { ref, nextTick, shallowRef, reactive, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import {
   Boxes,
-  MapPinned,
+  ChevronLeft,
+  ChevronRight,
   Factory,
   Dam,
   Fence,
@@ -28,7 +29,8 @@ import {
   ArrowLeft,
   LocateFixed,
   Aperture,
-  Footprints,
+  ArrowUpFromLine,
+  ArrowDownToLine,
   Waves,
   Gauge,
 } from 'lucide-vue-next'
@@ -255,7 +257,12 @@ const compactName = computed(() => {
   return nav.point ? names[nav.point] : '场景导航'
 })
 const overviewTitle = computed(() => (overview.value ? sections[overview.value] : '场景导航'))
-const deviceReturn = computed(() => {
+const backLabel = computed(() => {
+  if (!inDevices.value) {
+    if (nav.screen === 'point') return overview.value ? '返回' + overviewTitle.value : '全部点位'
+    if (nav.params) return '返回' + (nav.point ? names[nav.point] : overviewTitle.value)
+    return '退出巡检'
+  }
   if (fromChart.value) return '返回' + overviewTitle.value
   if (listing.value && selected.value) return '设备清单'
   if (walk.zone >= 0) return '返回巡检'
@@ -478,28 +485,13 @@ watch(
     <aside
       v-show="!nav.collapsed && !dashboard"
       id="navigation"
-      class="navigator plate"
+      class="navigator"
       ref="dock"
       :data-screen="screen"
       :aria-label="compactName"
     >
       <div class="dock-heading">
-        <button v-if="inDevices" class="back" @click="backDevice"><ArrowLeft />{{ deviceReturn }}</button>
-        <template v-else-if="nav.screen === 'overview'">
-          <MapPinned />
-          <h2>场景导航</h2>
-        </template>
-        <button v-else class="back" @click="previous">
-          <ArrowLeft />{{
-            nav.screen === 'point'
-              ? overview
-                ? '返回' + sections[overview]
-                : '全部点位'
-              : nav.params
-                ? '返回' + (nav.point ? names[nav.point] : overviewTitle)
-                : '退出巡检'
-          }}
-        </button>
+        <h2 class="hud-title">{{ selected ? '设备详情' : compactName }}</h2>
         <button
           v-if="!listing && (!nav.params || selected)"
           class="catalogue"
@@ -509,7 +501,6 @@ watch(
         >
           <Boxes />设备
         </button>
-        <span v-else class="dock-name">{{ selected ? '设备详情' : listing ? '设备清单' : '' }}</span>
         <button
           class="fold"
           title="收起面板"
@@ -520,6 +511,17 @@ watch(
         >
           <PanelLeftClose class="desktop" /><ChevronDown class="phone" />
         </button>
+      </div>
+      <div v-if="screen !== 'overview'" class="dock-actions">
+        <button class="back" @click="previous"><ArrowLeft />{{ backLabel }}</button>
+        <template v-if="screen === 'point'">
+          <button @click="nav.adjacent(-1)" title="上一个点位" aria-label="上一个点位">
+            <ChevronLeft />
+          </button>
+          <button @click="nav.adjacent(1)" title="下一个点位" aria-label="下一个点位">
+            <ChevronRight />
+          </button>
+        </template>
       </div>
       <DevicePanel
         v-if="inDevices"
@@ -534,10 +536,6 @@ watch(
         @focus="focusDevice"
       />
       <div v-else-if="walk.zone >= 0" class="visit">
-        <div class="site-heading">
-          <Footprints class="point-icon" />
-          <h2>站内巡检</h2>
-        </div>
         <Inspection
           :walk="walk"
           :state="state"
@@ -548,10 +546,6 @@ watch(
         />
       </div>
       <div v-else-if="nav.params" class="parameters">
-        <div class="site-heading">
-          <SlidersHorizontal class="point-icon" />
-          <h2>运行参数</h2>
-        </div>
         <div class="scenarios">
           <button v-for="(name, i) in ['复位', '满负荷', '开闸', '停机']" :key="name" @click="reset(i)">
             <RotateCcw v-if="!i" :size="13" />{{ name }}
@@ -668,20 +662,23 @@ watch(
         </button>
       </div>
     </div>
-    <footer class="plate" v-show="walk.zone < 0 && !dashboard">
+    <footer aria-label="水情与流量" class="plate" v-show="walk.zone < 0 && !dashboard">
       <div class="readings">
         <div>
-          <Waves /><span
+          <i class="hud-icon" aria-hidden="true"><ArrowUpFromLine /></i
+          ><span
             ><small>上游水位</small><b>{{ state.level.toFixed(2) }}</b> m</span
           >
         </div>
         <div>
-          <Waves /><span
+          <i class="hud-icon" aria-hidden="true"><ArrowDownToLine /></i
+          ><span
             ><small>下游水位</small><b>{{ state.tail.toFixed(2) }}</b> m</span
           >
         </div>
         <div title="按机组转速及进出水门开度估算">
-          <Gauge /><span
+          <i class="hud-icon" aria-hidden="true"><Gauge /></i
+          ><span
             ><small>泵排流量</small><b>{{ q }}</b> m³/s</span
           >
         </div>
@@ -700,7 +697,8 @@ watch(
     >
       <section class="plate">
         <div class="heading">
-          场景操作<button @click="help = false" aria-label="关闭"><X /></button>
+          <h2 class="hud-title">场景操作</h2>
+          <button @click="help = false" aria-label="关闭"><X /></button>
         </div>
 
         <p>

@@ -170,7 +170,7 @@ const moving = computed(() => directions.find(([code]) => code === props.walk.di
   min-width: 0;
   padding: 0 4px;
   height: 36px;
-  border-radius: 7px;
+  border-radius: 1px;
   gap: 5px;
   font-size: 13px;
 }
@@ -180,22 +180,20 @@ const moving = computed(() => directions.find(([code]) => code === props.walk.di
 }
 .places button,
 .route button,
-.auto {
-  background: var(--tint);
-  color: #d8e9f8;
+.auto,
+.speeds button {
+  background: var(--stripe);
+  color: #d8eff3;
 }
-.places button:hover,
-.route button:hover,
-.auto:hover,
-.auto[aria-pressed='true'] {
-  color: #fff;
-  background: #74bbfa32;
+.patrol button:hover {
+  background: var(--highlight);
 }
-.places .chosen,
-.places .chosen:hover {
-  color: #93e1ff;
-  background: #1589ec33;
-  box-shadow: inset 0 0 0 1px #60c5ff70;
+.patrol button.chosen,
+.auto[aria-pressed='true'],
+#check-in {
+  background: var(--light);
+  box-shadow: var(--selected-line);
+  color: var(--ice);
 }
 .asset,
 .stats {
@@ -228,15 +226,6 @@ const moving = computed(() => directions.find(([code]) => code === props.walk.di
 .route button {
   position: relative;
   font-size: 14px;
-}
-.route .chosen,
-#check-in {
-  background: #1675dc;
-  color: #fff;
-}
-.route .chosen:hover,
-#check-in:hover {
-  background: #2586e8;
 }
 .done::after {
   content: '';
@@ -272,16 +261,6 @@ const moving = computed(() => directions.find(([code]) => code === props.walk.di
 }
 .speeds button {
   height: 32px;
-  background: var(--tint);
-}
-.speeds button:hover {
-  background: #54c6ff30;
-}
-.speeds .chosen {
-  background: #118ac438;
-  color: #a1eaff;
-  box-shadow: inset 0 0 0 1px #52d5ff88;
-  font-weight: 500;
 }
 .stats {
   color: #d3e4f1;
@@ -299,11 +278,11 @@ const moving = computed(() => directions.find(([code]) => code === props.walk.di
   height: 4px;
   margin-top: 5px;
   background: #91c5eb26;
-  border-radius: 3px;
+  border-radius: 1px;
   overflow: hidden;
 }
 .track > div {
-  background: var(--accent);
+  background: linear-gradient(90deg, #4aaabd, #c4faff);
   height: 100%;
   transition: width 180ms;
 }
@@ -322,22 +301,22 @@ const moving = computed(() => directions.find(([code]) => code === props.walk.di
   touch-action: manipulation;
   pointer-events: auto;
   padding: 0;
-  border-radius: 9px;
+  border-radius: 1px;
   color: #eff8ff;
   backdrop-filter: blur(14px) saturate(130%);
-  background: linear-gradient(145deg, #123951dd, #061e33ea);
+  background: var(--glass);
   border: 1px solid #97e1ff6e;
   box-shadow:
     inset 0 1px 0 #d5f4ff17,
     0 3px 12px #03213938;
 }
 .pad button:hover {
-  background: #164a78;
+  background: #154857;
 }
 .pad button:active,
 .pad button.moving {
   color: white;
-  background: linear-gradient(145deg, #0c9ddc, #0861bc);
+  background: var(--light), #085869;
   border-color: #a7ebff;
   box-shadow:
     0 0 16px #0ab4ff6b,

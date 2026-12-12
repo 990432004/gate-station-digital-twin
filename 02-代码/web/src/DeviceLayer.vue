@@ -214,9 +214,11 @@ onBeforeUnmount(() => controller.abort())
   align-items: center;
   padding: 5px 10px;
   gap: 6px;
-  background: linear-gradient(120deg, #073753ea, #061c35d9);
-  border: 1px solid #8aefffad;
-  border-radius: 6px;
+  background: linear-gradient(100deg, #12424cde, #052933da);
+  border-block: 1px solid #b8effbb8;
+  clip-path: polygon(6px 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%, 0 6px);
+  text-shadow: 0 0 4px #81e4ff70;
+  border-radius: 1px;
   font-size: 12px;
   white-space: nowrap;
   color: #f3ffff;

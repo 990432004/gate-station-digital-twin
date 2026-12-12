@@ -11,7 +11,6 @@ import {
   Waypoints,
   Layers,
   View as ViewIcon,
-  ChevronLeft,
   ChevronRight,
   ChevronsUp,
   Footprints,
@@ -98,12 +97,6 @@ const activeLabel = computed(() =>
     </div>
   </div>
   <div v-else class="site-detail">
-    <div class="site-heading">
-      <component :is="icons[point]" class="point-icon" />
-      <h2>{{ names[point] }}</h2>
-      <button @click="nav.adjacent(-1)" title="上一个点位" aria-label="上一个点位"><ChevronLeft /></button>
-      <button @click="nav.adjacent(1)" title="下一个点位" aria-label="下一个点位"><ChevronRight /></button>
-    </div>
     <div v-if="perspectives.length > 1" class="switch cameras">
       <button
         v-for="v in perspectives"
@@ -131,7 +124,7 @@ const activeLabel = computed(() =>
     </div>
     <div v-if="spec" class="floors">
       <div class="section-title">
-        <Layers />分层拆楼
+        分层拆楼
         <button v-if="nav.cut?.height" class="side-view" @click="nav.perspective(!nav.side)">
           <ViewIcon />{{ nav.side ? '俯视' : '侧视' }}
         </button>
@@ -145,7 +138,8 @@ const activeLabel = computed(() =>
           :aria-pressed="nav.cut?.floor === i"
           @click="openLevel(i)"
         >
-          {{ row.name }}<small>{{ row.mark }}</small>
+          <span>{{ row.name }}</span
+          ><small>{{ row.mark }}</small>
         </button>
       </div>
       <label v-if="nav.cut" class="height-control">

@@ -164,11 +164,11 @@ dl div,
   align-items: center;
 }
 .search-field {
-  margin: 15px 16px 7px;
+  margin: 8px 16px 6px;
   gap: 9px;
-  border-radius: 8px;
+  border-radius: 1px;
   border: 1px solid #71d8ff52;
-  background: #02192c66;
+  background: linear-gradient(120deg, #061b1f91, #19454e69);
   padding: 0 10px;
   color: var(--accent);
 }
@@ -231,7 +231,10 @@ svg {
   z-index: 1;
   justify-content: space-between;
   padding: 8px 6px;
-  background: #082a42f5;
+  background: linear-gradient(90deg, #205160, #102e37);
+  color: var(--ice);
+  letter-spacing: 0.1em;
+  border-bottom: var(--line);
   font-size: 12px;
 }
 .results button {
@@ -242,11 +245,15 @@ svg {
   font-size: 13px;
   white-space: normal;
   height: 36px;
-  border-radius: 5px;
+  border-radius: 1px;
   padding: 0 6px;
 }
+.results button:nth-child(odd) {
+  background: #6cc6e30f;
+}
 .results button:hover {
-  background: #3ad9ff20;
+  background: var(--highlight);
+  box-shadow: inset 2px 0 #9bf6ff;
 }
 .results small {
   margin-left: auto;
@@ -259,7 +266,8 @@ svg {
 }
 .device-head {
   position: relative;
-  background: linear-gradient(100deg, #0dc2d322, transparent);
+  background: var(--stripe);
+  margin-top: 8px;
   padding: 16px 18px;
   border-bottom: var(--line);
   flex: none;
@@ -276,7 +284,9 @@ svg {
   flex-wrap: wrap;
 }
 .device-name h2 {
-  font-weight: 600;
+  font-weight: 700;
+  color: var(--ice);
+  text-shadow: 0 0 8px #71eaff7a;
   letter-spacing: 1px;
 }
 .device-name span {
@@ -285,14 +295,14 @@ svg {
   background: #0c8c7836;
   border: 1px solid #72ffdb4a;
   padding: 1px 6px;
-  border-radius: 5px;
+  border-radius: 1px;
 }
 .focus-device {
   position: absolute;
   right: 12px;
   top: 10px;
   color: var(--accent);
-  border-radius: 6px;
+  border-radius: 1px;
   font-size: 12px;
   gap: 4px;
   padding: 5px;
@@ -303,8 +313,10 @@ svg {
 h3 {
   gap: 7px;
   font-size: 14px;
-  color: #e2fbff;
-  font-weight: 500;
+  color: var(--ice);
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  text-shadow: 0 0 6px #8feaff66;
   padding: 14px 0 9px;
 }
 h3::after {
@@ -345,9 +357,9 @@ dd {
   flex-direction: column;
   gap: 2px;
   padding: 7px 10px;
-  border-radius: 6px;
-  background: linear-gradient(100deg, #499ad524, #4bdbea16);
-  border: 1px solid #91d6ff24;
+  border-radius: 1px;
+  background: var(--stripe);
+  border-left: 2px solid #a2e7f97d;
 }
 .metrics dt {
   font-size: 12px;
@@ -356,7 +368,7 @@ dd {
   font-size: 16px;
   line-height: 1.35;
   font-weight: 500;
-  color: #87f6ff;
+  color: var(--ice);
   text-shadow: 0 0 10px #58cfff52;
 }
 .metrics div:last-child:nth-child(odd) {
