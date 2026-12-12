@@ -355,3 +355,204 @@ test('Dragging the height slider overrides pending animations and follows the po
   lift.clear()
   assert.equal(lift.sample(5000), 0)
 })
+
+import { reactive } from 'vue'
+import { navigation, points, tabViews } from '../src/navigation.ts'
+
+// Mirror the viewer's synchronous inspection handoff without creating WebGL.
+function navigationFixture() {
+  const walk = reactive(patrolState())
+  const calls = []
+  const viewer = {
+    go: (...args) => calls.push(['go', ...args]),
+    split: (...args) => calls.push(['split', ...args]),
+    inspect(zone, station) {
+      calls.push(['inspect', zone, station])
+      walk.zone = zone
+      walk.station = station
+    },
+  }
+  return { walk, calls, nav: navigation(() => viewer, walk) }
+}
+
+test('I004 · Overview, six points and close-ups resolve to the correct detail and return to park', () => {
+  const { nav, calls } = navigationFixture()
+  assert.equal(nav.screen, 'overview')
+  assert.equal(nav.point, null)
+  assert.deepEqual(points, ['house', 'gate', 'rack', 'management', 'wan', 'lan'])
+  nav.visit('park')
+  for (const [point, views] of Object.entries({
+    house: ['house', 'pump', 'channel', 'outlet', 'discharge', 'aux', 'lift', 'service'],
+    gate: ['gate', 'drum', 'sluice'],
+    rack: ['rack'],
+    management: ['management'],
+    wan: ['wan'],
+    lan: ['lan'],
+  })) {
+    for (const view of views) {
+      nav.visit(view)
+      assert.equal(nav.view, view)
+      assert.equal(nav.point, point, view)
+      assert.equal(nav.screen, 'point')
+      assert.equal(calls.at(-1)[1], view)
+      nav.back()
+      assert.equal(nav.view, 'park')
+      assert.equal(nav.screen, 'overview')
+      assert.equal(nav.point, null)
+      assert.equal(calls.at(-1)[1], 'park')
+    }
+  }
+})
+
+test('I004 · Parameter tabs and folding leave the current floor, height and camera untouched', () => {
+  const { nav, calls } = navigationFixture()
+  nav.visit('house', 4)
+  nav.layers('gate', 1, 12)
+  assert.equal(nav.cut, null)
+  nav.layers('house', 2, 26)
+  nav.layers('house', 2, 19, true)
+  assert.deepEqual(calls, [
+    ['go', 'house', false, 4],
+    ['split', 'house', 2, 26, false],
+    ['split', 'house', 2, 19, true],
+  ])
+  nav.collapsed = true
+  nav.settings()
+  assert.equal(nav.collapsed, false)
+  assert.equal(nav.screen, 'parameters')
+  assert.equal(nav.tab, 1)
+  for (let tab = 0; tab < tabViews.length; tab++) nav.tab = tab
+  nav.collapsed = true
+  nav.settings()
+  assert.equal(nav.tab, tabViews.length - 1)
+  assert.equal(nav.screen, 'parameters')
+  nav.settings()
+  assert.equal(nav.screen, 'point')
+  assert.equal(nav.point, 'house')
+  assert.equal(nav.unit, 4)
+  assert.deepEqual(nav.cut, { building: 'house', floor: 2, height: 19 })
+  assert.equal(calls.length, 3)
+})
+
+test('I004 · Inspection uses the selected floor and returns with its point and lift height intact', () => {
+  for (const [building, layer, zone] of [
+    ['house', 0, 0],
+    ['house', 1, 0],
+    ['house', 2, 2],
+    ['house', 3, 2],
+    ['gate', 1, 1],
+  ]) {
+    const { nav, walk, calls } = navigationFixture()
+    nav.visit('park')
+    nav.visit(building, 3)
+    nav.layers(building, layer, 13, true)
+    nav.inspect()
+    assert.equal(nav.screen, 'inspection')
+    assert.equal(walk.zone, zone)
+    const count = calls.length
+    nav.settings()
+    nav.visit('rack')
+    nav.layers(building, 0, 5)
+    assert.equal(calls.length, count)
+    nav.back()
+    assert.equal(walk.zone, -1)
+    assert.equal(nav.screen, 'point')
+    assert.equal(nav.point, building)
+    assert.equal(nav.unit, 3)
+    assert.deepEqual(nav.cut, { building, floor: layer, height: 13 })
+    nav.back()
+    assert.equal(nav.cut, null)
+    assert.equal(nav.view, building)
+    nav.back()
+    assert.equal(nav.view, 'park')
+    assert.equal(nav.screen, 'overview')
+  }
+})
+
+test('I004 · Explicit parameter locations synchronise detail and pump inspection station', () => {
+  const { nav, walk, calls } = navigationFixture()
+  nav.visit('gate')
+  nav.layers('gate', 1, 16)
+  nav.settings()
+  assert.equal(nav.tab, 2)
+  nav.tab = 1
+  nav.visit(tabViews[nav.tab], 4)
+  assert.deepEqual(calls.at(-1), ['go', 'pump', false, 4])
+  assert.equal(nav.cut, null)
+  assert.equal(nav.point, 'house')
+  nav.back()
+  assert.equal(nav.screen, 'point')
+  assert.equal(nav.view, 'pump')
+  nav.inspect()
+  assert.equal(walk.zone, 2)
+  assert.equal(walk.station, 4)
+  nav.inspect(-1)
+  assert.equal(nav.view, 'pump')
+  assert.equal(nav.unit, 4)
+  nav.visit('drum')
+  nav.inspect(1, 5)
+  assert.deepEqual(calls.at(-1), ['inspect', 1, 5])
+  nav.inspect(-1)
+  assert.equal(nav.point, 'gate')
+  assert.equal(nav.view, 'drum')
+  nav.back()
+  assert.equal(nav.view, 'home')
+})
+
+test('I004 · Previous and next wrap around both groups and unsupported points cannot start a patrol', () => {
+  const { nav, calls } = navigationFixture()
+  nav.adjacent(1)
+  assert.equal(calls.length, 0)
+  nav.visit('channel')
+  nav.adjacent(-1)
+  assert.equal(nav.point, 'lan')
+  for (const point of points) {
+    nav.adjacent(1)
+    assert.equal(nav.point, point)
+    if (['rack', 'management', 'wan', 'lan'].includes(point)) {
+      const count = calls.length
+      nav.inspect()
+      assert.equal(calls.length, count)
+    }
+  }
+  nav.adjacent(1)
+  assert.equal(nav.point, 'house')
+  nav.layers('house', 1, 18)
+  nav.adjacent(1)
+  assert.equal(nav.point, 'gate')
+  assert.equal(nav.cut, null)
+})
+
+test('I004 · Back closes settings, resets the cut, returns to the overview, then folds the panel', () => {
+  const { nav, calls } = navigationFixture()
+  nav.visit('management')
+  nav.layers('management', 2, 12)
+  nav.settings()
+  nav.back()
+  assert.equal(nav.screen, 'point')
+  assert.equal(nav.cut.height, 12)
+  assert.equal(calls.length, 2)
+  nav.back()
+  assert.equal(nav.cut, null)
+  assert.equal(nav.point, 'management')
+  nav.back()
+  assert.equal(nav.screen, 'overview')
+  const count = calls.length
+  nav.back()
+  assert.equal(nav.collapsed, true)
+  assert.equal(calls.length, count)
+})
+
+test('I004 · The parameter page remembers its category until the destination changes', () => {
+  const { nav } = navigationFixture()
+  nav.visit('gate')
+  nav.settings()
+  nav.tab = 7
+  nav.back()
+  nav.settings()
+  assert.equal(nav.tab, 7)
+  nav.back()
+  nav.visit('house')
+  nav.settings()
+  assert.equal(nav.tab, 1)
+})

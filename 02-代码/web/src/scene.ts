@@ -147,6 +147,11 @@ export async function start(
   const person = walker(canvas, camera, walk)
   const hall = interior(scene, m)
   let splitView: Building | undefined
+  let selectedFloor = 0,
+    selectedGap = 0,
+    lastFocus = 2
+  let bookmark: { eye: T.Vector3; target: T.Vector3 } | undefined
+  let snapFrame = true
   const lift = floorLift((id, floor, gap) => {
     const boundary = buildings[id].floors[floor].boundary
     const roof = !Number.isFinite(boundary)
@@ -177,73 +182,96 @@ export async function start(
   function split(id: Building, floor: number, gap: number, manual = false) {
     if (walk.zone >= 0) return
     if (id !== splitView) go(id, false, undefined, id)
+    selectedFloor = floor
+    selectedGap = gap
     if (manual) lift.scrub(id, floor, gap)
     else lift.move(id, floor, gap)
   }
   let basement: T.Group | undefined
-  function inspect(zone: number, station = 0) {
-    lift.clear()
-    splitView = undefined
-    transition = null
-    controls.enabled = zone < 0
-    const underground = zone === 2
-    if (underground) basement ??= gallery(scene, m)
-    hall.visible = zone === 0 || zone === 1
-    if (basement) basement.visible = underground
-    outside.visible = !underground
-    camera.fov = zone < 0 ? 40 : camera.aspect < 1 ? 86 : 72
-    camera.updateProjectionMatrix()
-    s.cut = underground
-    hemi.intensity = underground ? 1.13 : 1.58
-    fill.visible = zone === 0 || zone === 1
-    fill.intensity = zone === 1 ? 24 : 58
-    machine.upper.visible = works.cover.visible = building.shell.visible = !underground
-    renderer.shadowMap.needsUpdate = true
-    person.jump(zone, station)
-    if (zone < 0) go(current, true, lastFocus)
-  }
-  let lastFocus = 2
-  function go(id: View, immediate = false, focus?: number, exploded?: Building) {
-    if (walk.zone >= 0) return
-    if (!exploded) lift.clear()
-    splitView = exploded
-    current = id
-    lastFocus = focus ?? lastFocus
-    const [a, b] = exploded ? [buildings[exploded].eye, buildings[exploded].target] : views[id]
-    const end = new T.Vector3(...a),
-      to = new T.Vector3(...b)
-    if (id === 'pump' || id === 'aux') {
-      const shift = [3.95, 16.15, 29.85, 43.55, 55.75][lastFocus] - 29.85
-      end.x += shift
-      to.x += shift
-    }
-    const factor = exploded
-      ? Math.max(
-          1,
-          (id === 'gate' ? 1.28 : 1.1) / Math.max(0.28, camera.aspect - (camera.aspect > 1.05 ? 0.37 : 0)),
-        )
-      : Math.max(
-          1,
-          (id === 'home' ? 1.59 : id === 'park' ? 1.04 : id === 'pump' ? 0.85 : 1.17) / camera.aspect,
-        )
-    end.sub(to).multiplyScalar(factor).add(to)
-    s.cut = sections.includes(id)
-    machine.upper.visible = !s.cut || id === 'lift'
+
+  function stationVisibility() {
+    s.cut = sections.includes(current)
+    machine.upper.visible = !s.cut || current === 'lift'
     outside.visible = true
     hall.visible = works.cover.visible = building.shell.visible = !s.cut
-    fill.visible = id === 'drum'
+    if (basement) basement.visible = false
+    fill.visible = current === 'drum'
     if (fill.visible) {
       fill.intensity = 24
       fill.position.set(-59, 12.6, 14)
     }
     renderer.shadowMap.needsUpdate = true
     hemi.intensity = s.cut ? 2.22 : 1.29
+  }
+
+  // 清空 OrbitControls 的滚动/拖拽惯性，避免切换相机后残余位移改变保存的姿态。
+  function stopDamping() {
+    const eye = camera.position.clone(),
+      aim = controls.target.clone()
+    controls.enableDamping = false
+    controls.update()
+    controls.enableDamping = true
+    camera.position.copy(eye)
+    controls.target.copy(aim)
+    controls.update()
+  }
+
+  function inspect(zone: number, station = 0) {
+    if (zone < 0) {
+      if (!bookmark) return
+      person.jump(-1)
+      controls.enabled = true
+      camera.position.copy(bookmark.eye)
+      controls.target.copy(bookmark.target)
+      controls.update()
+      bookmark = undefined
+      stationVisibility()
+      if (splitView) lift.scrub(splitView, selectedFloor, selectedGap)
+      snapFrame = true
+      return
+    }
+    if (!bookmark) {
+      // 进入第一个巡检区时记一次。跳转机组和巡检区都不覆盖来时的视角。
+      bookmark = {
+        eye: (transition?.end ?? camera.position).clone(),
+        target: (transition?.to ?? controls.target).clone(),
+      }
+      transition = null
+      stopDamping()
+      lift.clear()
+      controls.enabled = false
+    }
+    const underground = zone === 2
+    if (underground) basement ??= gallery(scene, m)
+    if (basement) basement.visible = underground
+    outside.visible = hall.visible = !underground
+    s.cut = underground
+    hemi.intensity = underground ? 1.13 : 1.58
+    fill.visible = !underground
+    fill.intensity = zone === 1 ? 24 : 58
+    machine.upper.visible = works.cover.visible = building.shell.visible = !underground
+    renderer.shadowMap.needsUpdate = true
+    person.jump(zone, station)
+    snapFrame = true
+  }
+
+  function aimPreset(immediate: boolean) {
+    const [a, b] = splitView ? [buildings[splitView].eye, buildings[splitView].target] : views[current]
+    const end = new T.Vector3(...a),
+      to = new T.Vector3(...b)
+    if (current === 'pump' || current === 'aux') {
+      const shift = [3.95, 16.15, 29.85, 43.55, 55.75][lastFocus] - 29.85
+      end.x += shift
+      to.x += shift
+    }
+    stopDamping()
     if (immediate) {
       camera.position.copy(end)
       controls.target.copy(to)
       controls.update()
       transition = null
-    } else
+      snapFrame = true
+    } else {
       transition = {
         from: camera.position.clone(),
         center: controls.target.clone(),
@@ -251,85 +279,187 @@ export async function start(
         to,
         t: performance.now(),
       }
+    }
+  }
+  function recenter() {
+    if (walk.zone >= 0) person.jump(walk.zone, walk.station)
+    else aimPreset(false)
+  }
+  function go(id: View, immediate = false, focus?: number, exploded?: Building) {
+    if (walk.zone >= 0) inspect(-1)
+    // While moving between exteriors, let the old building settle in view.
+    // Interior and cutaway cameras require the slabs back in place immediately.
+    if (splitView && !immediate && !sections.includes(id) && id !== 'drum')
+      lift.move(splitView, selectedFloor, 0)
+    else lift.clear()
+    splitView = exploded
+    selectedFloor = selectedGap = 0
+    current = id
+    lastFocus = focus ?? lastFocus
+    stationVisibility()
+    aimPreset(immediate)
   }
   function zoom(factor: number) {
+    if (walk.zone >= 0) return
     transition = null
     camera.position.sub(controls.target).multiplyScalar(factor).add(controls.target)
     controls.update()
   }
-  const resize = () => {
-    const w = canvas.clientWidth,
-      h = canvas.clientHeight
-    renderer.setPixelRatio(Math.min(devicePixelRatio, 1.65, Math.sqrt(3400000 / (w * h))))
-    renderer.setSize(w, h, false)
-    camera.aspect = w / h
-    camera.updateProjectionMatrix()
-  }
-  resize()
-  go('home', true)
-  let ratio = camera.aspect
-  const observer = new ResizeObserver(() => {
-    resize()
-    if (Math.abs(Math.log(camera.aspect / ratio)) > 0.35) {
-      go(current, true, lastFocus, splitView)
-      ratio = camera.aspect
-    }
-  })
-  observer.observe(canvas)
-  const pins = Array.from(document.querySelectorAll<HTMLElement>('.pin'))
-  const needle = document.querySelector<HTMLElement>('.needle')!
+
+  // DOM 尺寸只在布局变化时读取。三维画布仍然占满屏幕，不裁剪面板下的景物。
+  type Box = { left: number; right: number; top: number; bottom: number }
+  const root = canvas.closest('main') ?? canvas.parentElement!
+  const pins = Array.from(root.querySelectorAll<HTMLElement>('.pin'))
+  const sizes = pins.map((el) => ({ width: Math.max(84, el.innerText.length * 14 + 44), height: 68 }))
+  const needle = root.querySelector<HTMLElement>('.needle')!
   const p = new T.Vector3()
-  function project() {
+  let width = 0,
+    height = 0
+  let free: Box = { left: 0, right: 1, top: 0, bottom: 1 }
+  let blockers: Box[] = []
+  function measure() {
+    const bounds = canvas.getBoundingClientRect()
     const w = canvas.clientWidth,
       h = canvas.clientHeight
-    const boxes: number[][] = []
+    if (!w || !h) return
+    if (w !== width || h !== height) {
+      width = w
+      height = h
+      renderer.setPixelRatio(Math.min(devicePixelRatio, 1.65, Math.sqrt(3400000 / (w * h))))
+      renderer.setSize(w, h, false)
+      snapFrame = true
+    }
+    blockers = []
+    free = { left: 0, right: w, top: 0, bottom: h }
+    if (root.classList.contains('clean')) return
+    const mobile = getComputedStyle(root).getPropertyValue('--bottom-nav').trim() === '1'
+    for (const el of root.querySelectorAll<HTMLElement>('.navigator,.tools,header,footer,.nav-toggle')) {
+      const rect = el.getBoundingClientRect()
+      if (!rect.width || !rect.height) continue
+      const box = {
+        left: rect.left - bounds.left,
+        right: rect.right - bounds.left,
+        top: rect.top - bounds.top,
+        bottom: rect.bottom - bounds.top,
+      }
+      blockers.push(box)
+      if (el.matches('.navigator') || (mobile && el.matches('.nav-toggle'))) {
+        if (mobile) free.bottom = Math.min(free.bottom, box.top - 9)
+        else free.left = Math.max(free.left, box.right + 9)
+      } else if (el.matches('.tools') && rect.width < w * 0.35) {
+        free.right = Math.min(free.right, box.left - 7)
+      } else if (el.matches('header')) free.top = box.bottom + 6
+      else if (el.matches('footer')) free.bottom = Math.min(free.bottom, box.top - 8)
+    }
+    if (!mobile && free.left > 0) free.right = Math.min(free.right, w - 70)
+  }
+  const observer = new ResizeObserver((entries) => {
+    let changed = false
+    for (const entry of entries) {
+      const i = pins.indexOf(entry.target as HTMLElement)
+      if (i < 0) changed = true
+      else if (entry.borderBoxSize[0]?.inlineSize) {
+        sizes[i].width = entry.borderBoxSize[0].inlineSize
+        sizes[i].height = entry.borderBoxSize[0].blockSize
+      }
+    }
+    if (changed) measure()
+  })
+  function bindLayout() {
+    observer.disconnect()
+    observer.observe(canvas)
+    for (const el of root.querySelectorAll('.navigator,.tools,header,footer,.nav-toggle,.pin'))
+      observer.observe(el)
+    measure()
+  }
+  const changes = new MutationObserver(bindLayout)
+  changes.observe(root, { childList: true, attributes: true, attributeFilter: ['class'] })
+  bindLayout()
+  go('home', true)
+  const overlaps = (a: Box, b: Box) =>
+    a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+  function project() {
+    const boxes = blockers.slice()
     for (const [i, el] of pins.entries()) {
       if (current !== 'home' && current !== 'park') {
-        el.hidden = true
+        if (!el.hidden) el.hidden = true
         continue
       }
       p.fromArray(locations[i].pos).project(camera)
-      const x = (p.x + 1) * w * 0.5,
-        y = (1 - p.y) * h * 0.5
-      el.hidden =
+      const x = (p.x + 1) * width * 0.5,
+        y = (1 - p.y) * height * 0.5
+      const half = sizes[i].width / 2 + 7
+      const box = { left: x - half, right: x + half, top: y - sizes[i].height - 6, bottom: y + 10 }
+      const hidden =
         p.z > 1 ||
-        p.z < 0 ||
-        x < 61 ||
-        y < 145 ||
-        x > w - 65 ||
-        y > h - 90 ||
-        boxes.some(([a, b]) => Math.abs(a - x) < 112 && Math.abs(b - y) < 62)
-      if (!el.hidden) {
+        p.z < -1 ||
+        box.left < 0 ||
+        box.top < 0 ||
+        box.right > width ||
+        box.bottom > height ||
+        boxes.some((other) => overlaps(box, other))
+      if (el.hidden !== hidden) el.hidden = hidden
+      if (!hidden) {
         el.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0) translate(-50%,-100%)'
-        boxes.push([x, y])
+        boxes.push(box)
       }
     }
     needle.style.transform = 'rotate(' + (-90 + (controls.getAzimuthalAngle() * 180) / Math.PI) + 'deg)'
   }
-  let last = performance.now(),
-    lastOffset = ''
-  // Centre the inspected part in the area left unobstructed by controls.
-  function viewport(gap: number) {
-    const drawer = document.querySelector<HTMLElement>('main.editing:not(.clean) aside')
-    const w = canvas.clientWidth,
-      h = canvas.clientHeight
-    const mobile = w <= 730 && h > 620
-    const x = drawer && !mobile ? Math.min(drawer.offsetWidth / 2, w * 0.2) : 0
-    // Fit the full upper assembly and leave room for all six sluice bays
-    // when the controls cover part of the canvas.
-    const spec = splitView && buildings[splitView]
+  // 各相机在 40° 视角下的主体投影范围，以视口高度为单位。只调整投影，
+  // 让展开、收起和旋转屏幕都不改动 OrbitControls 的位置、焦点与拆楼状态。
+  const framing: Partial<Record<View, [number, number]>> = {
+    home: [1.26, 0.72],
+    park: [1.2, 0.83],
+    house: [1.33, 0.62],
+    gate: [1.7, 0.76],
+    management: [1.63, 0.88],
+    wan: [1.5, 0.74],
+    pump: [0.89, 0.77],
+    drum: [1.04, 0.78],
+    channel: [1.39, 0.83],
+    lift: [1.38, 0.82],
+    rack: [1.45, 0.71],
+  }
+  const floorFrame: Record<Building, [number, number]> = {
+    house: [1.09, 0.79],
+    gate: [1.19, 0.74],
+    management: [1.2, 0.8],
+    wan: [1.16, 0.8],
+  }
+  const frame = { x: 0, y: 0, zoom: 1 }
+  let last = performance.now()
+  function viewport(gap: number, elapsed: number) {
+    const walking = walk.zone >= 0
+    const spec = !walking && splitView ? buildings[splitView] : undefined
     const extra = spec ? Math.max(0, (gap - spec.height) / (spec.max - spec.height)) : 0
-    const y = (drawer && mobile ? drawer.offsetHeight * 0.41 : 0) - extra * h * 0.055
-    const available = (w - 2 * x) / h
-    const zoom =
-      !spec && current === 'gate' && walk.zone < 0
-        ? Math.min(1, (available * Math.max(1, 1.17 / camera.aspect)) / 1.58)
-        : 1 / (1 + extra * 0.26)
-    const key = [w, h, x, y, zoom].join('/')
-    if (key === lastOffset) return
-    lastOffset = key
-    camera.zoom = zoom
-    camera.setViewOffset(w, h, x, y, w, h)
+    const [fw, fh] = spec && splitView ? floorFrame[splitView] : (framing[current] ?? [1.2, 0.78])
+    const availableW = Math.max(1, free.right - free.left) / height
+    const availableH = Math.max(1, free.bottom - free.top) / height
+    const fov = walking ? (width < height ? 86 : 72) : 40
+    const zoom = walking
+      ? Math.min(1, Math.max(0.72, availableW * 1.3))
+      : Math.min(current === 'home' ? 1.14 : 1, availableW / fw, availableH / (fh + 0.21 * extra))
+    // setViewOffset 的负横向偏移将光轴移至右侧，正纵向偏移将光轴上移。
+    const x = (width - free.left - free.right) / 2
+    const y = (height - free.top - free.bottom) / 2 - extra * height * zoom * 0.09
+    const k = snapFrame ? 1 : 1 - Math.exp(-elapsed * 13)
+    const approach = (a: number, b: number, tol: number) => (Math.abs(a - b) < tol ? b : a + (b - a) * k)
+    frame.x = approach(frame.x, x, 0.25)
+    frame.y = approach(frame.y, y, 0.25)
+    frame.zoom = approach(frame.zoom, zoom, 0.0003)
+    if (
+      !snapFrame &&
+      camera.view?.offsetX === frame.x &&
+      camera.view.offsetY === frame.y &&
+      camera.zoom === frame.zoom &&
+      camera.fov === fov
+    )
+      return
+    snapFrame = false
+    camera.fov = fov
+    camera.zoom = frame.zoom
+    camera.setViewOffset(width, height, frame.x, frame.y, width, height)
   }
   function render() {
     const now = performance.now(),
@@ -337,7 +467,7 @@ export async function start(
       dt = paused() ? 0 : elapsed
     last = now
     const gap = lift.sample(now)
-    viewport(gap)
+    viewport(gap, elapsed)
     if (transition) {
       const { from, center, end, to, t } = transition
       const a = Math.min(1, (now - t) / 980),
@@ -375,6 +505,7 @@ export async function start(
   renderer.setAnimationLoop(render)
   return {
     zoom,
+    recenter,
     split,
     go,
     inspect,
@@ -382,6 +513,7 @@ export async function start(
     dispose() {
       person.dispose()
       renderer.setAnimationLoop(null)
+      changes.disconnect()
       observer.disconnect()
       controls.dispose()
       renderer.dispose()
