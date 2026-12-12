@@ -9,9 +9,20 @@ type Mat = THREE.MeshStandardMaterial
  * 立面照片复原。楼顶网格按玻璃采光带表现，分格与各层净高为估算。
  */
 export function architecture(scene: THREE.Scene, m: Record<string, Mat>) {
-  const shell = new THREE.Group()
-  shell.name = '泵房与启闭机房 · 建筑围护'
-  scene.add(shell)
+  function layer(parent: THREE.Object3D, name: string) {
+    const group = new THREE.Group()
+    group.name = name
+    parent.add(group)
+    return group
+  }
+  // 屋面是本层的子组，整层拆分时自动跟随。工作门平台独立保留在剖视图中。
+  const shell = layer(scene, '泵房与启闭机房 · 建筑围护')
+  const pump = layer(shell, '泵房 · 厂房层')
+  const pumpRoof = layer(pump, '泵房 · 屋盖')
+  const gate = layer(shell, '启闭机房 · 卷扬层')
+  const gateRoof = layer(gate, '启闭机房 · 屋盖')
+  const supports = layer(scene, '工作门平台 · 承重构架')
+  const platform = layer(scene, '工作门平台 · 卷扬层楼板')
   const batches = new Map<Mat, THREE.BufferGeometry[]>()
   let seed = 34689
   function random() {
@@ -27,12 +38,6 @@ export function architecture(scene: THREE.Scene, m: Record<string, Mat>) {
   const white = m.white
   const skylight = metal(0x36516a, 0.32, 0.2)
   const glow = new THREE.MeshStandardMaterial({ color: 0xefebe2, emissive: 0xfff5da, emissiveIntensity: 0.7 })
-  // 小幅色偏表现镀膜玻璃与室内明暗。每个玻璃单元独立分隔。
-  const panes = [0x2b4050, 0x233542, 0x2e4759, 0x354b5a, 0x24394e, 0x364958].map((c) => {
-    const mat = metal(c, 0.31, 0.19)
-    mat.envMapIntensity = 0.58
-    return mat
-  })
   function surface(w: number, h: number, paint: (ctx: CanvasRenderingContext2D) => void) {
     const canvas = document.createElement('canvas')
     canvas.width = w
@@ -45,7 +50,7 @@ export function architecture(scene: THREE.Scene, m: Record<string, Mat>) {
     return map
   }
   // 局部竖向透光差与积灰
-  const film = surface(512, 512, (ctx) => {
+  const film = surface(512, 1024, (ctx) => {
     const streak = ctx.createLinearGradient(0, 0, 512, 16)
     streak.addColorStop(0, '#afafaf')
     streak.addColorStop(0.12, '#ffffff')
@@ -56,10 +61,43 @@ export function architecture(scene: THREE.Scene, m: Record<string, Mat>) {
     ctx.fillRect(0, 0, 512, 512)
     ctx.fillStyle = 'rgba(177,166,149,.052)'
     for (let k = 0; k < 115; k++) ctx.fillRect(random() * 512, 0, 1 + random() * 9, 15 + random() * 497)
+    // 上层丝印在同一张贴图中采样，避免单独的透明面及远景镂空锯齿。
+    ctx.fillStyle = '#aeb7bf'
+    ctx.fillRect(0, 512, 512, 512)
+    ctx.strokeStyle = '#e7edf0'
+    ctx.lineWidth = 5
+    for (let k = 0; k < 16; k++) {
+      ctx.beginPath()
+      ctx.moveTo(random() * 760 - 120, 512)
+      ctx.lineTo(random() * 760 - 120, 1024)
+      ctx.stroke()
+    }
   })
-  for (const pane of panes) {
-    pane.map = film
-    pane.color.multiplyScalar(1.48)
+  // 每栋楼的幕墙为一层朝外单面几何。DoubleSide 先绘制远侧内面，再绘制近侧外面，
+  // 让透过玻璃可见的机械、河面仍参与正常深度测试，避免每格反复累积透明度。
+  const tints = [0x486579, 0x405d70, 0x476578, 0x506e83, 0x425f76].map(c => new THREE.Color(c))
+  const glazing = new THREE.MeshStandardMaterial({
+    map: film, vertexColors: true, transparent: true, opacity: 0.38,
+    roughness: 0.15, metalness: 0.35, envMap: scene.environment, envMapIntensity: 0.8,
+    depthWrite: false, side: THREE.DoubleSide,
+  })
+  glazing.name = '蓝灰镀膜玻璃'
+  glazing.onBeforeCompile = shader => {
+    shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', `
+      float cosine = abs(dot(normalize(vViewPosition), normal));
+      float edge = pow(clamp(1.0 - cosine, 0.0, 1.0), 4.0);
+      diffuseColor.a = mix(gl_FrontFacing ? opacity : 0.23, 0.86, edge);
+      #include <opaque_fragment>
+    `)
+  }
+  const panes: THREE.BufferGeometry[] = []
+  function closeCurtainWall(parent: THREE.Group) {
+    const wall = new THREE.Mesh(mergeGeometries(panes), glazing)
+    wall.name = '透光幕墙'
+    wall.renderOrder = 4
+    parent.add(wall)
+    panes.forEach(g => g.dispose())
+    panes.length = 0
   }
   // 外层折带的平整铝板分缝、压边和粒状积尘。
   const clad = metal(0xf8f8f5, 0.11, 0.56)
@@ -93,19 +131,6 @@ export function architecture(scene: THREE.Scene, m: Record<string, Mat>) {
     ctx.fillStyle = 'rgba(32,24,22,.065)'
     for (let i = 0; i < 19000; i++) ctx.fillRect(random() * 1024, random() * 1024, 1, 2)
   })
-  const frit = metal(0x79878e, 0.43, 0.32)
-  frit.map = surface(768, 256, (ctx) => {
-    ctx.fillStyle = '#344558'
-    ctx.fillRect(0, 0, 768, 256)
-    ctx.strokeStyle = '#abb5ba'
-    ctx.lineWidth = 3
-    for (let k = 0; k < 80; k++) {
-      ctx.beginPath()
-      ctx.moveTo(random() * 1000 - 150, -5)
-      ctx.lineTo(random() * 1000 - 150, 265)
-      ctx.stroke()
-    }
-  })
   const sign = new THREE.MeshStandardMaterial({
     map: surface(2048, 256, (ctx) => {
       ctx.textAlign = 'center'
@@ -132,8 +157,8 @@ export function architecture(scene: THREE.Scene, m: Record<string, Mat>) {
     const g = new THREE.BoxGeometry(w, h, d)
     const uv = g.getAttribute('uv')
     if (mat.map && mat !== sign) {
-      const su = mat === clad ? 5.6 : mat === frit ? 6 : mat.map === film ? w : 1
-      const sv = mat === clad ? 4 : mat === frit ? 2.4 : mat.map === film ? h : 1
+      const su = mat === clad ? 5.6 : 1
+      const sv = mat === clad ? 4 : 1
       for (let i = 0; i < 24; i++) {
         uv.setXY(i, (uv.getX(i) * (i < 8 ? d : w)) / su, (uv.getY(i) * (i >= 8 && i < 16 ? d : h)) / sv)
       }
@@ -174,10 +199,10 @@ export function architecture(scene: THREE.Scene, m: Record<string, Mat>) {
     n: number,
     nRows: number,
     side = false,
+    direction = Math.sign(z),
   ) {
     const step = (right - left) / n
     const h = (top - base) / nRows
-    const direction = Math.sign(z)
     function part(mat: Mat, x: number, y: number, offset: number, w: number, height: number, d: number) {
       const along = z + direction * offset
       if (side) box(mat, along, y, x, d, height, w)
@@ -187,8 +212,18 @@ export function architecture(scene: THREE.Scene, m: Record<string, Mat>) {
       const x = left + (j + 0.5) * step
       const tone = Math.floor(random() * 4)
       for (let k = 0; k < nRows; k++) {
-        const color = panes[(tone + Math.round(random())) % panes.length]
-        part(color, x, base + h * (k + 0.5), 0, step, h, 0.09)
+        const color = tints[tone + Math.round(random())]
+        const pane = new THREE.PlaneGeometry(step, h)
+        const y = base + h * (k + 0.5)
+        const uv = pane.getAttribute('uv')
+        const offset = !side && y > 16.5 ? 0.005 : 0.505
+        for (let i = 0; i < 4; i++) uv.setY(i, offset + uv.getY(i) * 0.49)
+        const colors = new THREE.Float32BufferAttribute(new Float32Array(12), 3)
+        for (let i = 0; i < 4; i++) colors.setXYZ(i, color.r, color.g, color.b)
+        pane.setAttribute('color', colors)
+        pane.rotateY(side ? direction * Math.PI / 2 : direction < 0 ? Math.PI : 0)
+        pane.translate(side ? z : x, y, side ? x : z)
+        panes.push(pane)
       }
       part(black, x - step / 2, (top + base) / 2, 0.05, 0.084, top - base, 0.15)
       if (j % 3 === 0) {
@@ -211,14 +246,13 @@ export function architecture(scene: THREE.Scene, m: Record<string, Mat>) {
   facade(-3.1, 62.8, 4.7, 22.1, -23.42, 44, 10)
   facade(-23.45, 24.15, 3.93, 22.1, 62.8, 32, 10, true)
   facade(-23.45, 24.15, 3.93, 22.1, -3.1, 32, 10, true)
+  closeCurtainWall(pump)
   for (const side of [1, -1]) {
     // 进水侧玻璃平面让开 z=23.5 的检修门电动葫芦。
     facadeOffset = side === 1 ? 0.73 : 0
     const z = side * 24.18
     const front = side === 1
     const y = front ? 3.93 : 4.7
-    box(frit, 29.85, 19.1, side * 23.79, 64.7, 5.25, 0.08)
-    for (let a = -2.6; a < 63; a += 1.5) box(black, a, 19.5, side * 23.85, 0.075, 4.25, 0.09)
     if (front) {
       // 航拍中正面两翼为倒梯形，白色折带折至中央入口上方。
       profile(
@@ -329,7 +363,7 @@ export function architecture(scene: THREE.Scene, m: Record<string, Mat>) {
       ]) {
         for (let x = lo + 2; x < hi; x += 3.05) {
           const top = lo === 15.6 ? Math.min(14.1, 4 + (x - 15.44) * 1.86, 4 + (44.25 - x) * 1.86) : 20.68
-          box(graphite, x, (top + y) / 2, 23.64, 0.07, top - y, 0.38)
+          box(graphite, x, (top + y) / 2, 23.64, 0.07, top - y, 0.42)
           for (let k = 0; k < top - y - 0.55; k += 0.7) box(gray, x, y + 0.37 + k, 23.83, 0.135, 0.19, 0.17)
         }
       }
@@ -356,7 +390,7 @@ export function architecture(scene: THREE.Scene, m: Record<string, Mat>) {
           [17.45, 20.55],
         ],
         z,
-        1.04,
+        1,
       )
       profile(
         clad,
@@ -367,7 +401,7 @@ export function architecture(scene: THREE.Scene, m: Record<string, Mat>) {
           [40.15, 16.45],
         ],
         z,
-        1.04,
+        1,
       )
       profile(
         clad,
@@ -436,10 +470,12 @@ export function architecture(scene: THREE.Scene, m: Record<string, Mat>) {
     }
     box(sign, 29.85, front ? 15.62 : 16.9, side * 24.844, 14.9, front ? 1.72 : 1.95, 0.03)
     // 金属雨篷与双开门
-    box(graphite, 29.85, y + 2, side * 23.84, 6.6, 4, 0.38)
+    box(graphite, 29.85, y + 3.8, side * 23.84, 6.6, 0.4, 0.38)
+    box(graphite, 29.85, y + 0.22, side * 23.84, 6.6, 0.44, 0.38)
+    for (let i = 0; i <= 4; i++) box(graphite, 26.65 + i * 1.6, y + 1.93, side * 23.84, 0.13, 3.8, 0.38)
     for (let i = 0; i < 4; i++) {
       const x = 27.45 + i * 1.6
-      box(panes[3], x, y + 1.88, side * 24.05, 1.46, 3.5, 0.08)
+      box(silver, x, y + 1.87, side * 24.02, 1.56, 0.064, 0.09)
       box(gray, x + (i % 2 === 0 ? 0.56 : -0.56), y + 1.8, side * 24.16, 0.05, 1.1, 0.09)
     }
     box(graphite, 29.85, y + 4.1, side * 24.63, 8.9, 0.29, 2.8)
@@ -454,9 +490,8 @@ export function architecture(scene: THREE.Scene, m: Record<string, Mat>) {
   // 两侧柱廊及通风百叶，右侧装卸入口。
   for (const x of [-2.98, 62.68]) {
     const s = Math.sign(x)
-    for (const z of [-21.85, 22.58]) box(clad, x + s * 0.28, 13.35, z, 1.16, 18.82, 4.35)
+    for (const z of [-21.85, 22.58]) box(clad, x + s * 0.28, 13.02, z, 1.16, 18.16, 4.35)
     for (let i = 0; i < 8; i++) box(silver, x + s * 0.37, 13.28, -19.4 + 5.55 * i, 0.46, 18.65, 0.15)
-    box(clad, x + s * 0.21, 21.56, 0, 1.44, 1.41, 50)
     if (s === 1) {
       for (const z of [-13.9, -5.3, 3.3, 11.9]) {
         const bottom = z < -2.85 ? 4.7 : 3.93
@@ -469,8 +504,9 @@ export function architecture(scene: THREE.Scene, m: Record<string, Mat>) {
       for (let k = 0; k < 5; k++) box(silver, 64.7, 10.36, -17.2 + k * 8.6, 3.35, 0.18, 0.22)
     }
   }
-  // 机房牛腿与屋架
-  for (const x of [-2.8, 10, 22.94, 36.76, 49.7, 62.3]) {
+  // 柱和吊车梁支座留在厂房，横向屋架连同屋盖一起升起。
+  const columnAxes = [-2.8, 10, 22.94, 36.76, 49.7, 62.3]
+  for (const x of columnAxes) {
     for (const z of [-10, 20]) {
       const base = z < 0 ? 4.7 : 3.93
       const side = Math.sign(z)
@@ -478,22 +514,30 @@ export function architecture(scene: THREE.Scene, m: Record<string, Mat>) {
       box(m.concrete, x, 12.53, z + 0.72 * side, 1.13, 0.6, 2.21)
       box(m.concrete, x, 12.05, z + 1.15 * side, 0.92, 0.41, 1.3)
     }
+  }
+  flush(pump)
+  for (const x of [-2.98, 62.68]) {
+    box(clad, x + Math.sign(x) * 0.21, 21.56, 0, x < 0 ? 1.1 : 1.44, 1.41, 50)
+  }
+  for (const x of columnAxes) {
     box(gray, x, 20.33, 0, 0.26, 0.44, 47.36)
     box(gray, x, 21.62, 0, 0.29, 0.26, 47.36)
   }
 
   // 屋面女儿墙、帽檐与采光顶。凸起网格、泛水与天沟均有实体截面。
+  // 四边压顶在角部对接，女儿墙从基层顶面起算，避免面层重合。
   function parapet(cx: number, z: number, y: number, w: number, d: number) {
     box(white, cx, y - 0.39, z, w, 0.78, d)
     box(m.roof, cx, y + 0.012, z, w - 0.2, 0.07, d - 0.2)
     for (const s of [-1, 1]) {
-      box(clad, cx, y + 0.23, z + (s * (d - 0.3)) / 2, w, 0.64, 0.3)
-      box(clad, cx + (s * (w - 0.3)) / 2, y + 0.23, z, 0.3, 0.64, d)
+      box(clad, cx, y + 0.275, z + (s * (d - 0.3)) / 2, w, 0.55, 0.3)
+      box(clad, cx + (s * (w - 0.3)) / 2, y + 0.275, z, 0.3, 0.55, d - 0.6)
       box(silver, cx, y + 0.58, z + (s * (d - 0.3)) / 2, w + 0.13, 0.075, 0.44)
-      box(silver, cx + (s * (w - 0.3)) / 2, y + 0.58, z, 0.44, 0.075, d + 0.1)
+      box(silver, cx + (s * (w - 0.3)) / 2, y + 0.58, z, 0.44, 0.075, d - 0.74)
     }
   }
-  parapet(29.85, 0.38, 22.6, 68.1, 50.96)
+  // 两侧檐口在分缝处分别收边，单抬启闭机房时不穿插相邻泵房的屋檐。
+  parapet(30.12, 0.38, 22.6, 67.56, 50.96)
   function lightwell(x: number, y: number, z: number, w: number, d: number, nx: number, nz: number) {
     box(white, x, y + 0.38, z, w + 0.7, 0.76, d + 0.7)
     box(black, x, y + 0.77, z, w, 0.16, d)
@@ -508,7 +552,7 @@ export function architecture(scene: THREE.Scene, m: Record<string, Mat>) {
       box(j % 3 === 0 ? silver : gray, x, y + 0.97, t, w + 0.15, 0.1, j % 3 === 0 ? 0.16 : 0.07)
     }
     for (const s of [-1, 1]) {
-      box(white, x + s * (w / 2 + 0.24), y + 0.81, z, 0.5, 0.7, d + 1)
+      box(white, x + s * (w / 2 + 0.24), y + 0.81, z, 0.5, 0.7, d)
       box(white, x, y + 0.81, z + s * (d / 2 + 0.23), w + 1, 0.7, 0.46)
     }
   }
@@ -527,7 +571,7 @@ export function architecture(scene: THREE.Scene, m: Record<string, Mat>) {
   }
 
   // 屋面检修通路与避雷带
-  for (const x of [-3.35, 63.05]) {
+  for (const x of [-3.51, 63.05]) {
     box(silver, x, 23.93, 0.38, 0.036, 0.036, 50.06)
     for (let z = -24.65; z < 26; z += 2.5) box(silver, x, 23.45, z, 0.04, 0.98, 0.04)
     for (const z of [-24.65, 25.38]) {
@@ -536,7 +580,7 @@ export function architecture(scene: THREE.Scene, m: Record<string, Mat>) {
     }
   }
   for (const z of [-24.65, 25.38]) {
-    box(silver, 29.85, 23.93, z, 66.4, 0.036, 0.036)
+    box(silver, 29.77, 23.93, z, 66.56, 0.036, 0.036)
     for (let x = -2.85; x < 63; x += 2.37) box(silver, x, 23.44, z, 0.04, 0.98, 0.04)
   }
   for (const x of [45.23, 60.9]) {
@@ -544,21 +588,22 @@ export function architecture(scene: THREE.Scene, m: Record<string, Mat>) {
     for (let j = 0; j < 43; j++) box(silver, x, 22.73, j - 21, 0.85, 0.052, 0.96)
   }
 
+  flush(pumpRoof)
+
   // 6 孔启闭机房。下层敞开检修平台，上层玻璃与干挂板连续转折。
   facade(-63.17, -4.24, 9, 15.1, 19.97, 36, 4)
-  facade(-63.17, -4.24, 9, 15.1, 12.48, 36, 4)
+  facade(-63.17, -4.24, 9, 15.1, 12.48, 36, 4, false, -1)
   facade(12.48, 19.97, 9, 15.1, -63.17, 5, 4, true)
-  facade(12.48, 19.97, 9, 15.1, -4.24, 5, 4, true)
-  parapet(-33.75, 16.2, 15.63, 60, 9.05)
+  facade(12.48, 19.97, 9, 15.1, -4.24, 5, 4, true, 1)
+  closeCurtainWall(gate)
   for (const s of [-1, 1]) {
     const z = 16.24 + s * 4.15
     box(clad, -33.75, 9.2, z, 59.86, 0.69, 0.49)
     box(graphite, -33.75, 14.69, z, 59.85, 0.59, 0.43)
     for (let i = 0; i < 5; i++) box(silver, -33.75, 14.46 + i * 0.122, z + s * 0.29, 59.8, 0.052, 0.26)
-    box(clad, -33.75, 15.46, z, 60, 0.81, 0.68)
     for (let j = 0; j <= 6; j++) {
       const x = [-63.05, -53.65, -43.7, -33.75, -23.8, -13.85, -4.5][j]
-      box(clad, x, 11.36, z, 0.69, 6.65, 0.75)
+      box(clad, x, 11.6, z, 0.69, 6.2, 0.75)
       if (j % 2 === 0) {
         const dx = j === 0 || j === 2 ? 1 : -1
         profile(
@@ -566,14 +611,19 @@ export function architecture(scene: THREE.Scene, m: Record<string, Mat>) {
           [
             [x - 0.45, 8.91],
             [x + 0.59, 8.91],
-            [x + dx * 3.48 + 0.59, 15.5],
-            [x + dx * 3.48 - 0.45, 15.5],
+            [x + dx * 3.27 + 0.59, 15.1],
+            [x + dx * 3.27 - 0.45, 15.1],
           ],
           z,
           0.77,
         )
       }
     }
+  }
+  flush(gate)
+  parapet(-33.9, 16.2, 15.63, 59.7, 9.05)
+  for (const s of [-1, 1]) {
+    box(clad, -33.9, 15.46, 16.24 + s * 4.15, 59.56, 0.81, 0.68)
   }
   for (let i = 0; i < 6; i++) {
     const x = [-58.4, -48.9, -38.5, -29, -18.6, -9.1][i]
@@ -598,20 +648,21 @@ export function architecture(scene: THREE.Scene, m: Record<string, Mat>) {
     })
     batches.clear()
   }
-  flush(shell)
+  flush(gateRoof)
 
   // 启闭机械支承结构在去除建筑围护时保留。每孔独立穿索槽。
-  const supports = new THREE.Group()
-  supports.name = '工作门平台 · 承重构架'
-  scene.add(supports)
-  for (const x of [-63, -53.65, -43.7, -33.75, -23.8, -13.85, -4.5]) {
+  const supportAxes = [-63, -53.65, -43.7, -33.75, -23.8, -13.85, -4.5]
+  for (const x of supportAxes) {
     for (const z of [13.54, 17.8]) {
-      box(m.concrete, x, 6.61, z, 0.86, 3.92, 0.92)
+      box(m.concrete, x, 6.55, z, 0.86, 3.8, 0.92)
       box(m.concrete, x, 5, z, 1.09, 0.68, 1.12)
-      box(m.concrete, x, 8.19, z, 1.19, 0.64, 1.21)
+      box(m.concrete, x, 8.175, z, 1.19, 0.61, 1.21)
     }
     box(m.concrete, x, 8.21, 15.55, 0.98, 0.58, 5.78)
-    box(m.concrete, x, 8.78, 16.65, 1.13, 0.44, 0.89)
+  }
+  flush(supports)
+  for (const x of supportAxes) {
+    box(m.concrete, x, 8.78, 16.6625, 1.13, 0.44, 0.875)
   }
   box(m.concrete, -33.75, 8.75, 14.25, 59.7, 0.5, 3.95)
   box(m.concrete, -33.75, 8.75, 17.785, 59.7, 0.5, 1.37)
@@ -619,7 +670,7 @@ export function architecture(scene: THREE.Scene, m: Record<string, Mat>) {
   for (const x of [-58.4, -48.9, -38.5, -29, -18.6, -9.1]) {
     box(graphite, x, 8.53, 15.86, 8.63, 0.26, 0.34)
     box(graphite, x, 8.53, 17.43, 8.63, 0.26, 0.34)
-    box(m.concrete, x, 8.78, 16.65, 3.05, 0.44, 0.89)
+    box(m.concrete, x, 8.78, 16.6625, 3.05, 0.44, 0.875)
   }
   // 平台底部电缆桥架、检修口照明
   box(graphite, -33.75, 8.36, 20.18, 59.3, 0.13, 0.36)
@@ -633,6 +684,16 @@ export function architecture(scene: THREE.Scene, m: Record<string, Mat>) {
       box(gray, x + 2.83 * side, 8.41, 19.628, 0.09, 0.17, 0.2)
     }
   }
-  flush(supports)
-  return { shell }
+  flush(platform)
+
+  // 每帧传入相对初始标高的绝对偏移（米），重复调用或切换拆分面不会累计位移。
+  function splitPump(offset: number, roofOnly: boolean) {
+    pump.position.y = roofOnly ? 0 : offset
+    pumpRoof.position.y = roofOnly ? offset : 0
+  }
+  function splitGate(offset: number, roofOnly: boolean) {
+    platform.position.y = gate.position.y = roofOnly ? 0 : offset
+    gateRoof.position.y = roofOnly ? offset : 0
+  }
+  return { shell, splitPump, splitGate }
 }

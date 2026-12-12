@@ -1,6 +1,15 @@
 import * as T from 'three'
 import { Water } from 'three/addons/objects/Water.js'
-import { type State, discharge } from './model'
+import { advanceCurrents, currentTargets, type State } from './model'
+import {
+  channelSurface,
+  turbulence,
+  waterVertex,
+  surfaceMotion,
+  waterFragment,
+  waterShading,
+  spray,
+} from './currents'
 
 export const sunPosition = new T.Vector3(-86, 125, 74)
 export async function materials(scene: T.Scene) {
@@ -29,12 +38,25 @@ export async function materials(scene: T.Scene) {
     bumpScale = 0.045,
   ) {
     const map = maps[i]
+    // Temper the scanned stains without removing the original texture grain.
+    if ([0, 6, 8].includes(i)) {
+      const canvas = document.createElement('canvas')
+      canvas.width = map.image.width
+      canvas.height = map.image.height
+      const ctx = canvas.getContext('2d')!
+      ctx.drawImage(map.image, 0, 0)
+      ctx.globalAlpha = i === 0 ? 0.26 : 0.21
+      ctx.fillStyle = i === 0 ? '#b8b7b0' : i === 6 ? '#648488' : '#777669'
+      ctx.fillRect(0, 0, canvas.width, canvas.height)
+      map.image = canvas
+      map.needsUpdate = true
+    }
     map.wrapS = map.wrapT = T.RepeatWrapping
     map.repeat.setScalar(1 / repeat)
     return new T.MeshStandardMaterial({ map, color, metalness, roughness, bumpMap: map, bumpScale })
   }
   const m = {
-    concrete: mat(0, 5, 0xffffff, 0.87, 0.01, 0.075),
+    concrete: mat(0, 5, 0xffffff, 0.87, 0.01, 0.05),
     white: mat(1, 3, 0xffffff, 0.55, 0.08, 0.008),
     metal: mat(2, 3, 0xe8edf0, 0.36, 0.55, 0.015),
     grass: mat(3, 12, 0xbbee98, 0.92, 0, 0.12),
@@ -145,7 +167,7 @@ function rippleMap() {
 }
 
 export function river(scene: T.Scene) {
-  const water = new Water(new T.PlaneGeometry(2600, 2600), {
+  const water = new Water(channelSurface(), {
     textureWidth: 1024,
     textureHeight: 640,
     waterNormals: rippleMap(),
@@ -160,55 +182,30 @@ export function river(scene: T.Scene) {
   scene.add(water)
   const shader = water.material
   const u = shader.uniforms
-  u.size.value = 2.1
+  const target = new Float32Array(23)
+  const energy = new Float32Array(23)
+  const { mist, uniforms } = spray(energy)
+  scene.add(mist)
+  u.size.value = 2.2
   u.tail = { value: 0 }
-  u.jets = { value: new Float32Array(5) }
-  u.gateFlow = { value: new Float32Array(6) }
-  shader.vertexShader = shader.vertexShader
-    .replace('uniform float time;', 'uniform float time; uniform float tail;')
-    .replace(
-      'worldPosition = mirrorCoord.xyzw;',
-      'worldPosition = mirrorCoord.xyzw; if (worldPosition.z<16.7) worldPosition.y+=tail; mirrorCoord=worldPosition;',
-    )
-    .replace('modelViewMatrix * vec4( position, 1.0 )', 'viewMatrix * worldPosition')
-  // Split across chamber at gate plane. One reflected pass for both pools.
-  water.geometry.dispose()
-  const g = new T.PlaneGeometry(2600, 2600, 1, 3)
-  for (let i = 0; i < 8; i++) g.attributes.position.setY(i, [1300, -16.699, -16.701, -1300][i >> 1])
-  water.geometry = g
-  shader.fragmentShader = shader.fragmentShader
-    .replace(
-      'uniform float time;',
-      `uniform float time;
-  uniform float jets[5];
-  uniform float gateFlow[6];
-  float wake(vec2 p,float x,float z,float width,float lengthScale){
-    float d=z-p.y;
-    return smoothstep(-1.,2.,d)*exp(-max(0.,d)/lengthScale)*exp(-pow(abs(p.x-x)/(width+.15*abs(d)),2.));
-  }`,
-    )
-    .replace('float rf0 = 0.3;', 'float rf0 = 0.16;')
-    .replace(
-      'vec3 outgoingLight = albedo;',
-      `
-    vec2 p=worldPosition.xz;
-    float churn=0.;
-    for(int i=0;i<5;i++){
-      float x=29.85+float(i-2)*13.7+(i==0?1.5:(i==4?-1.5:0.));
-      churn+=jets[i]*wake(p,x,-25.8,3.9,16.);
-    }
-    for(int i=0;i<6;i++){
-      float x=-58.4+float(i)*9.5+floor(float(i)/2.)*.9;
-      churn+=gateFlow[i]*wake(p,x,14.,3.,19.);
-    }
-    float streak=getNoise((p+vec2(0.,time*1.8))*vec2(10.,4.)).x;
-    vec3 pool=waterColor*(.94+surfaceNormal.x*.32+surfaceNormal.z*.28);
-    pool*=.6+.4*getShadowMask();
-    float edge=min(abs(p.x+63.6),abs(p.x-63.6));
-    vec3 outgoingLight=mix(pool,reflectionSample,min(1.,reflectance+.015+surfaceNormal.x*.19))*(.74+.26*smoothstep(0.,2.5,edge))+specularLight*.58;
-    outgoingLight+=vec3(.65,.84,.77)*clamp(churn*(.2+streak*1.6+noise.y),0.,.68);
-    `,
-    )
+  u.energy = uniforms.energy
+  u.elapsed = uniforms.elapsed
+  u.drift = { value: 0 }
+  u.expose = { value: false }
+  u.turbulence = { value: turbulence() }
+  shader.vertexShader =
+    waterVertex +
+    shader.vertexShader
+      .replace('worldPosition = mirrorCoord.xyzw;', surfaceMotion)
+      .replace('modelViewMatrix * vec4( position, 1.0 )', 'viewMatrix * worldPosition')
+  shader.fragmentShader =
+    waterFragment +
+    shader.fragmentShader
+      .replace('getNoise( worldPosition.xz * size )', 'getNoise( flowing(worldPosition.xz) * size )')
+      .replace('float rf0 = 0.3;', 'float rf0 = 0.16;')
+      .replace('vec3 outgoingLight = albedo;', waterShading)
+  let first = true,
+    lastReflection = 0
   // Reuse the reflection while the camera is stationary.
   const pass = water.onBeforeRender.bind(water)
   const prev = new T.Matrix4()
@@ -218,23 +215,43 @@ export function river(scene: T.Scene) {
     const camera = args[2]
     if (refresh || !lastProjection.equals(camera.projectionMatrix) || !prev.equals(camera.matrixWorld)) {
       lastProjection.copy(camera.projectionMatrix)
+      mist.visible = false
       pass(...args)
+      mist.visible = true
       prev.copy(camera.matrixWorld)
       refresh = false
     }
   }
   return {
     water,
+    invalidate() {
+      refresh = true
+    },
+    exposePump(on: boolean) {
+      u.expose.value = on
+    },
     update(s: State, dt: number) {
-      if (water.position.y !== s.level || water.visible === s.cut) refresh = true
-      water.visible = !s.cut
+      const changed = water.position.y !== s.level || u.tail.value !== s.tail - s.level
+      if (changed || water.visible === s.cut) refresh = true
+      mist.visible = water.visible = !s.cut
       water.position.y = s.level
       u.tail.value = s.tail - s.level
-      u.time.value += dt * 0.38
-      s.pumps.forEach((_, i) => (u.jets.value[i] = discharge(s, i) / 50))
-      s.gates.forEach(
-        (h, i) => (u.gateFlow.value[i] = (h / 4.5) * Math.min(1, Math.max(0, s.level - s.tail))),
-      )
+      currentTargets(s, target)
+      if (first) {
+        energy.set(target)
+        first = false
+      }
+      const moving = energy.some((v, i) => Math.abs(v - target[i]) > 0.01)
+      advanceCurrents(energy, target, dt)
+      u.elapsed.value += dt
+      u.time.value += dt * 0.55
+      const intensity = energy.reduce((a, b) => a + b, 0)
+      u.drift.value += dt * (0.55 + 0.15 * intensity)
+      if (moving && u.elapsed.value - lastReflection > 0.22) {
+        refresh = true
+        lastReflection = u.elapsed.value
+      }
+      uniforms.stage.value.set(s.tail, (s.level + s.tail) * 0.5)
     },
   }
 }

@@ -111,3 +111,247 @@ test('Inspection aisles, keyboard, touch, head movement and 16 automatic stops',
   w.jump(-1)
   w.dispose()
 })
+
+import { nearPlane } from '../src/depth.ts'
+
+test('Aerial depth separates survey surfaces while preserving close-up and patrol views', () => {
+  const far = 2000
+  for (const [y, x, distance] of [
+    [60, 72, 160],
+    [247, 318, 420],
+    [590, 47, 589],
+  ]) {
+    const near = nearPlane(y, x, distance, false)
+    // Maximum world-space size of a single 24-bit depth step at the target.
+    const resolution = (distance ** 2 * (far - near)) / (near * far * (2 ** 24 - 1))
+    assert.ok(resolution < 0.001)
+    assert.ok(near < distance && near < y - 40)
+  }
+  assert.equal(nearPlane(5.6, 30, 2.2, true), 0.045)
+  assert.equal(nearPlane(18, 30, 84, false), 0.14)
+  assert.equal(nearPlane(-1.68, 30, 8, false), 0.14)
+  assert.equal(nearPlane(80, -320, 200, false), 0.14)
+  assert.ok(nearPlane(590, 47, 2.2, false) < 2.2)
+})
+
+import { currentTargets, advanceCurrents } from '../src/model.ts'
+
+test('Closed bays clear all 23 targets; gravity currents require positive head and open gates', () => {
+  const s = initial()
+  s.pumps.fill(0)
+  const out = new Float32Array(23).fill(1)
+  assert.equal(currentTargets(s, out), out)
+  assert.deepEqual(out, new Float32Array(23))
+  s.gates.fill(4.5)
+  s.wan.fill(4.5)
+  s.lan.fill(4.5)
+  s.level = 1
+  for (const tail of [1, 1.5]) {
+    s.tail = tail
+    assert.deepEqual(currentTargets(s), out)
+  }
+  s.tail = 0.8
+  const weak = currentTargets(s)
+  s.tail = 0.3
+  const strong = currentTargets(s)
+  for (const i of [0, 5, 16, 19, 20, 22]) {
+    assert.ok(0 < weak[i] && weak[i] < strong[i] && strong[i] <= 1)
+  }
+  s.level = 3.5
+  assert.ok(currentTargets(s).every((x, i) => x === (i >= 6 && i < 16 ? 0 : 1)))
+})
+
+test('The shared maintenance gate limits only its selected main sluice', () => {
+  const s = initial()
+  s.level = 1.8
+  s.tail = 1.2
+  s.gates.fill(4.5)
+  const open = currentTargets(s)
+  for (let i = 0; i < 6; i++) {
+    s.repair = i
+    s.repairLift = 0
+    const closed = open.slice()
+    closed[i] = 0
+    assert.deepEqual(currentTargets(s), closed)
+    s.repairLift = 1.5
+    const restricted = currentTargets(s)[i]
+    assert.ok(restricted > 0 && restricted < open[i])
+    s.gates[i] = 1.5
+    s.repairLift = 6.7
+    assert.equal(currentTargets(s)[i], restricted)
+    s.gates[i] = 4.5
+  }
+  assert.deepEqual(currentTargets(s), open)
+})
+
+test('Each pump feeds two independent outlets throttled by speed and the tighter discharge gate', () => {
+  const s = initial()
+  s.tail = s.level + 0.3
+  s.pumps.fill(0)
+  s.work.fill(6)
+  for (let i = 0; i < 5; i++) {
+    s.pumps[i] = 75
+    s.work[2 * i] = 3
+    s.emergency[2 * i] = 4
+    s.emergency[2 * i + 1] = 1.5
+    const expected = new Float32Array(23)
+    expected.set([0.25, 0.125], 6 + 2 * i)
+    assert.deepEqual(currentTargets(s), expected)
+    s.work[2 * i] = 0
+    s.emergency[2 * i + 1] = 0
+    assert.deepEqual(currentTargets(s), new Float32Array(23))
+    s.pumps[i] = 0
+  }
+})
+
+test('Four Wan and three Lan gates map to separate branch wakes at half the station head', () => {
+  const s = initial()
+  s.pumps.fill(0)
+  s.level = 2
+  s.tail = 1.5
+  s.gates[1] = 4.5
+  const reference = currentTargets(s)[1]
+  s.gates[1] = 0
+  for (const [key, start] of [
+    ['wan', 16],
+    ['lan', 20],
+  ]) {
+    for (let i = 0; i < s[key].length; i++) {
+      s[key][i] = 4.5
+      const target = currentTargets(s)
+      assert.equal(target.filter((v) => v > 0).length, 1)
+      assert.ok(Math.abs(target[start + i] * Math.SQRT2 - reference) < 1e-6)
+      s[key][i] = 1.5
+      const reduced = currentTargets(s)[start + i]
+      assert.ok(reduced > 0 && reduced < target[start + i])
+      s[key][i] = 0
+    }
+  }
+})
+
+test('Wake energy ramps up, pauses exactly, then decays monotonically to rest', () => {
+  const target = currentTargets(initial())
+  const energy = new Float32Array(23)
+  advanceCurrents(energy, target, 0.2)
+  assert.ok(energy[6] > 0 && energy[6] < target[6])
+  const halfSteps = new Float32Array(23)
+  for (let i = 0; i < 2; i++) advanceCurrents(halfSteps, target, 0.1)
+  assert.ok(Math.abs(energy[6] - halfSteps[6]) < 1e-6)
+  const stopped = new Float32Array(23)
+  energy[0] = 0.0005
+  const paused = energy.slice()
+  advanceCurrents(energy, stopped, 0)
+  assert.deepEqual(energy, paused)
+  advanceCurrents(energy, stopped, 0.2)
+  assert.ok(energy[6] > 0 && energy[6] < paused[6])
+  assert.equal(energy[0], 0)
+  for (let i = 0; i < 450; i++) {
+    const before = energy[6]
+    advanceCurrents(energy, stopped, 1 / 60)
+    assert.ok(energy[6] >= 0 && energy[6] <= before)
+  }
+  assert.deepEqual(energy, stopped)
+})
+
+test('The selected 6 m intake throttles both outlets and the indicated pump flow together', () => {
+  const s = initial()
+  preset(s, 1)
+  for (let pump = 0; pump < 5; pump++) {
+    s.intake = pump
+    for (const [lift, fraction] of [
+      [0, 0],
+      [1.5, 0.25],
+      [3, 0.5],
+      [6, 1],
+      [10.5, 1],
+    ]) {
+      s.intakeLift = lift
+      const targets = currentTargets(s).slice(6, 16)
+      const expected = new Float32Array(10).fill(1)
+      expected.fill(fraction, 2 * pump, 2 * pump + 2)
+      assert.deepEqual(targets, expected)
+      assert.equal(flow(s), 200 + 50 * fraction)
+    }
+  }
+  s.pumps[4] = 75
+  s.intakeLift = 3
+  s.work[8] = 3
+  s.emergency[9] = 0
+  const jets = currentTargets(s).slice(6, 16)
+  assert.equal(jets[8], 0.125)
+  assert.equal(jets[9], 0)
+  assert.equal(
+    flow(s),
+    jets.reduce((total, power) => total + 25 * power, 0),
+  )
+})
+
+import { buildings, floorLift } from '../src/floors.ts'
+
+test('All ten floor cuts lift, change height and reset without displacing neighbours', () => {
+  const placements = new Map()
+  const lift = floorLift((id, i, gap) => {
+    assert.ok(gap >= 0 && gap <= buildings[id].max)
+    placements.set(id + i, gap)
+    assert.ok([...placements.values()].filter((x) => x > 0).length <= 1)
+  })
+  let time = 0
+  for (const [id, spec] of Object.entries(buildings)) {
+    for (let i = 0; i < spec.floors.length; i++) {
+      lift.move(id, i, spec.height, time)
+      time += 1400
+      assert.equal(lift.sample(time), spec.height)
+      assert.equal(placements.get(id + i), spec.height)
+      lift.move(id, i, spec.max, time)
+      const part = lift.sample(time + 100)
+      assert.ok(part > spec.height && part < spec.max)
+      time += 1000
+      assert.equal(lift.sample(time), spec.max)
+    }
+  }
+  lift.move('house', 0, 10, time)
+  lift.move('gate', 1, 5, time + 210)
+  lift.sample(time + 700)
+  lift.clear()
+  assert.equal(lift.sample(time + 2000), 0)
+  assert.equal(placements.size, 10)
+  assert.ok([...placements.values()].every((x) => x === 0))
+})
+
+test('A floor change closes the previous cut first, including during rapid slider changes', () => {
+  const applied = []
+  const lift = floorLift((...args) => applied.push(args))
+  lift.move('house', 1, 26, 0)
+  lift.sample(920)
+  lift.move('house', 2, 26, 920)
+  lift.sample(1250)
+  assert.equal(applied.at(-1)[1], 1)
+  assert.ok(applied.at(-1)[2] < 26)
+  lift.sample(2450)
+  assert.deepEqual(applied.slice(-2), [
+    ['house', 1, 0],
+    ['house', 2, 26],
+  ])
+  lift.move('house', 2, 0, 2450)
+  lift.sample(2850)
+  lift.move('house', 2, 15, 2850)
+  lift.sample(4200)
+  assert.deepEqual(applied.at(-1), ['house', 2, 15])
+})
+
+test('Dragging the height slider overrides pending animations and follows the pointer immediately', () => {
+  const applied = []
+  const lift = floorLift((...args) => applied.push(args))
+  lift.move('gate', 1, 15, 0)
+  lift.sample(230)
+  lift.move('house', 0, 26, 240)
+  lift.scrub('house', 0, 21)
+  assert.deepEqual(applied.slice(-2), [
+    ['gate', 1, 0],
+    ['house', 0, 21],
+  ])
+  lift.scrub('house', 0, 5)
+  assert.equal(lift.sample(3900), 5)
+  lift.clear()
+  assert.equal(lift.sample(5000), 0)
+})

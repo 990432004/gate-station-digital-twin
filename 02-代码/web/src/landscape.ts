@@ -1,11 +1,13 @@
 import * as T from 'three'
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import type { State } from './model'
 
 type Point = [number, number] // x,z
 type M = T.MeshStandardMaterial
 
-const ground = 3.83
+// Keep grass below the footpath and curbs even in distant oblique views.
+const ground = 3.75
 
 /** Local metric reconstruction from the as-built site plan. Beyond the two
  * riverbanks, land use, road levels and distant buildings are illustrative. */
@@ -36,6 +38,25 @@ export function landscape(scene: T.Group, m: any) {
     distant = paint(0x394449),
     lamp = paint(0xdedccd),
     red = paint(0x943425)
+  // Keep transparent surfaces separate from opaque roof collectors and
+  // metalwork. Closed pane geometry presents one front face per sightline.
+  function glazing(color: number, opacity: number) {
+    const pane = tint(glass, color)
+    pane.transparent = true
+    pane.opacity = opacity
+    pane.depthWrite = false
+    pane.roughness = 0.14
+    pane.metalness = 0.28
+    pane.envMapIntensity = 1.05
+    return pane
+  }
+  const windowGlass = glazing(0x43718c, 0.49)
+  const canopy = glazing(0x64889a, 0.37)
+  const office = paint(0x777972)
+  const ceiling = paint(0xa3a7a3)
+  const luminaire = paint(0xd5d5c9)
+  luminaire.emissive.setHex(0xfff3da)
+  luminaire.emissiveIntensity = 0.82
   const root = new T.Group()
   root.name = '澥浦河岸与万弓塘河'
   scene.add(root)
@@ -56,6 +77,7 @@ export function landscape(scene: T.Group, m: any) {
     angle = 0,
     roll = 0,
     pitch = 0,
+    shearZ = 0,
   ) {
     let s = instances.get(mat)
     if (!s) {
@@ -68,6 +90,13 @@ export function landscape(scene: T.Group, m: any) {
     for (let j = 0; j < 24; j++) {
       pos.fromBufferAttribute(cube.attributes.position, j).multiply({ x: w, y: h, z: d }).applyQuaternion(q)
       nor.fromBufferAttribute(cube.attributes.normal, j).applyQuaternion(q)
+      // A sheared panel has level end caps, so the inclined facade splits
+      // exactly at the same elevation as the slab. Use the inverse transpose.
+      if (shearZ) {
+        pos.z += shearZ * pos.y
+        nor.y -= shearZ * nor.z
+        nor.normalize()
+      }
       s.p.push(pos.x + x, pos.y + y, pos.z + z)
       s.n.push(nor.x, nor.y, nor.z)
       s.u.push(
@@ -79,19 +108,19 @@ export function landscape(scene: T.Group, m: any) {
   }
   function addGeo(geo: T.BufferGeometry, mat: M, shadows = false, parent: T.Object3D = root) {
     const obj = new T.Mesh(geo, mat)
-    obj.castShadow = shadows
+    obj.castShadow = shadows && !mat.transparent
     obj.receiveShadow = true
     parent.add(obj)
     return obj
   }
-  function flush(cast = true) {
+  function flush(cast = true, parent = root) {
     instances.forEach(({ p, n, u, i }, mat) => {
       const geo = new T.BufferGeometry()
       geo.setAttribute('position', new T.Float32BufferAttribute(p, 3))
       geo.setAttribute('normal', new T.Float32BufferAttribute(n, 3))
       geo.setAttribute('uv', new T.Float32BufferAttribute(u, 2))
       geo.setIndex(i)
-      addGeo(geo, mat, cast)
+      addGeo(geo, mat, cast, parent)
     })
     instances.clear()
   }
@@ -171,8 +200,8 @@ export function landscape(scene: T.Group, m: any) {
       }
       l += L
     }
-    strip(paving, pts, 3.891, 0.5, 0, loop)
-    strip(edge, pts, 3.84, 0.9, 0, loop)
+    strip(paving, pts, 3.89, 0.5, 0, loop)
+    for (const side of [-1, 1]) strip(edge, pts, 3.842, 0.2, side * 0.35, loop)
   }
   const walks: { pts: Point[]; width: number }[] = []
   function onPath(x: number, z: number) {
@@ -187,12 +216,14 @@ export function landscape(scene: T.Group, m: any) {
       }),
     )
   }
-  let level = ground + 0.018
-  function road(pts: Point[], width: number, mat = asphalt, closed = false) {
+  // Adjacent road and curb strips share boundaries, without an overlay.
+  // Give crossings a stable priority independent of construction order.
+  const footpath = 3.846, lane = 3.856, crossing = 3.868, bridge = 3.88
+  function road(pts: Point[], width: number, mat = asphalt, level = lane) {
     walks.push({ pts, width })
-    level += 0.0014
-    strip(mat, pts, level, width, 0, closed)
-    for (const side of [-1, 1]) strip(paving, pts, level + 0.0004, 0.17, side * (width / 2 - 0.07), closed)
+    const curb = 0.17
+    strip(mat, pts, level, width - 2 * curb)
+    for (const side of [-1, 1]) strip(paving, pts, level, curb, side * (width - curb) / 2)
   }
 
   const left: Point[] = [
@@ -293,6 +324,8 @@ export function landscape(scene: T.Group, m: any) {
       [-64, 18],
     ],
     7.4,
+    asphalt,
+    crossing,
   )
   road(
     [
@@ -307,6 +340,8 @@ export function landscape(scene: T.Group, m: any) {
       [209, 146],
     ],
     5.7,
+    asphalt,
+    crossing,
   )
   box(concrete, 208, 0.42, -233, 6.2, 6.79, 43.6)
   road(
@@ -329,6 +364,8 @@ export function landscape(scene: T.Group, m: any) {
       [71, -149],
     ]),
     8.8,
+    asphalt,
+    crossing,
   )
   flat(
     asphalt,
@@ -345,13 +382,13 @@ export function landscape(scene: T.Group, m: any) {
       [97, 34],
       [95, 44],
     ],
-    3.88,
+    3.881,
   )
   const el: Point[] = Array.from({ length: 36 }, (_, i) => [
     90 + 2.8 * Math.cos((i * Math.PI) / 18),
     21 + 5 * Math.sin((i * Math.PI) / 18),
   ])
-  strip(pathway, el, 3.92, 0.5, 0, true)
+  strip(pathway, el, 3.92, 0.25, 0.125, true)
   flat(grass, el, 3.925)
   flat(
     paving,
@@ -363,7 +400,7 @@ export function landscape(scene: T.Group, m: any) {
       [82, 38],
       [63.6, 38],
     ],
-    3.887,
+    3.897,
   )
   flat(
     paving,
@@ -373,11 +410,11 @@ export function landscape(scene: T.Group, m: any) {
       [91, 107],
       [63.6, 107],
     ],
-    3.887,
+    3.897,
   )
   // Paving grid and granite stair nosings.
-  for (let z = -36; z < 32; z += 4) segment(edge, [63.7, z], [85, z], 3.89, 0.04, 0.01)
-  for (let x = 66; x <= 86; x += 4) segment(edge, [x, -35], [x, 31], 3.89, 0.04, 0.01)
+  for (let z = -36; z < 32; z += 4) segment(edge, [63.7, z], [85, z], 3.907, 0.04, 0.01)
+  for (let x = 66; x <= 86; x += 4) segment(edge, [x, -35], [x, 31], 3.914, 0.04, 0.01)
   for (let j = 0; j < 4; j++) box(paving, 68 - j * 0.48, 3.94 + j * 0.15, 2, 9 - j * 0.96, 0.14, 39 - j * 0.5)
   // Perimeter paths, connecting bridges across the lagoon
   road(
@@ -414,6 +451,7 @@ export function landscape(scene: T.Group, m: any) {
     ]),
     3,
     pathway,
+    footpath,
   )
   road(
     curve([
@@ -423,6 +461,8 @@ export function landscape(scene: T.Group, m: any) {
       [152, -57],
     ]),
     2.6,
+    asphalt,
+    bridge,
   )
   road(
     curve([
@@ -432,6 +472,8 @@ export function landscape(scene: T.Group, m: any) {
       [71, -90],
     ]),
     2.6,
+    asphalt,
+    3.892,
   )
   road(
     curve([
@@ -441,6 +483,8 @@ export function landscape(scene: T.Group, m: any) {
       [66, 144],
     ]),
     3,
+    asphalt,
+    bridge,
   )
   for (const z of [-144, -84]) {
     const c = z === -144 ? 110 : 116,
@@ -452,11 +496,12 @@ export function landscape(scene: T.Group, m: any) {
       ],
       2.8,
       pathway,
+      bridge,
     )
     box(edge, c, 3.69, z, len, 0.31, 2.8)
     for (const s of [-1, 1]) {
       box(timber, c, 4.79, z + 1.3 * s, len, 0.1, 0.1)
-      for (let x = c - len / 2; x < c + len / 2; x += 2.4) box(timber, x, 4.3, z + 1.3 * s, 0.09, 1, 0.1)
+      for (let x = c - len / 2; x < c + len / 2; x += 2.4) box(timber, x, 4.3, z + 1.3 * s, 0.09, 1, 0.08)
     }
   }
   for (let z = -218; z <= 215; z += 5) {
@@ -482,10 +527,28 @@ export function landscape(scene: T.Group, m: any) {
   }
   for (let z = -36; z < 38; z += 3.6) if (Math.abs(z - 21) > 8) tree(85, z, 2.2 + rand() * 0.9)
 
+  function assembly(name: string) {
+    const group = new T.Group()
+    group.name = name
+    root.add(group)
+    return group
+  }
+  const levels = ['一层', '二层', '三层', '屋面'].map((name) => assembly('管理房 · ' + name))
+  const wanRoof = assembly('万弓塘河新闸 · 屋面')
+  // Absolute vertical offsets allow the caller to interrupt or reverse a tween.
+  function splitManagement(floor: number, offset: number) {
+    levels.forEach((group, i) => {
+      group.position.y = i >= floor ? offset : 0
+    })
+  }
+  function splitWan(offset: number) {
+    wanRoof.position.y = offset
+  }
+
   // Management centre. Three floor plates, ~2168 m² in total.
   // The stepped roofline, slanted white reveals and blue curtain wall follow photo 150.
   function management() {
-    const glassShades = [0x38566a, 0x355063, 0x33495e, 0x3b4d60].map((v) => tint(glass, v))
+    const glassShades = [0x43718c, 0x406981, 0x456777, 0x416c83].map((v) => glazing(v, 0.49))
     const top = (z: number) => (z < 70 ? 17.6 : z < 81 ? 17.6 - (z - 70) * 0.266 : 14.674)
     const sheet = (
       x: number,
@@ -504,53 +567,125 @@ export function landscape(scene: T.Group, m: any) {
         (z1 + z2) / 2,
         w,
         t,
-        Math.hypot(h2 - h1, z2 - z1) + 0.05,
+        Math.hypot(h2 - h1, z2 - z1) + (mat === paving ? 0 : 0.05),
         0,
         0,
         Math.atan2(h1 - h2, z2 - z1),
       )
     }
-    for (let i = 0; i < 3; i++) {
-      box(white, 74.5, 4.08 + i * 3.44, 79.7, 17.3, 0.31, 42.5)
-      box(edge, 74.5, 4.29 + i * 3.44, 79.7, 16.7, 0.09, 42.2)
-      for (let j = 0; j < 8; j++) box(paving, 75, 5.9 + i * 3.44, 60 + j * 5.55, 12, 3.4, 0.22)
-    }
-    box(paving, 74.5, 3.99, 79.5, 18.8, 0.24, 44)
-    for (let n = 0; n < 32; n++) {
-      const z = 57.8 + 1.36 * n,
-        h = top(z)
-      for (const x of [65.99, 83.01]) {
-        for (let j = 0; j < 3; j++) {
-          const b = 4.17 + j * 3.44,
-            height = j === 2 ? h - b : 3.44
-          box(
-            glassShades[(j * 43 + n * 17 + Math.floor(n / 3)) % 4],
-            x,
-            b + height / 2,
-            z,
-            0.14,
-            height,
-            1.355,
-          )
+    flush()
+    // Slab, furnishings, partitions, window panels and exterior trims share
+    // each floor transform. Ceiling and luminaires hang from the floor above.
+    const cuts = [4.06, 7.06, 10.5, 13.94, 17.6]
+    for (let i = 0; i < 4; i++) {
+      const bottom = cuts[i], upper = cuts[i + 1], base = 4.34 + i * 3.44
+      const roofLevel = i === 3
+      if (i > 0) {
+        box(ceiling, 74.5, bottom + 0.16, 79.23, 16.91, 0.32, 43.55)
+        for (const side of [-1, 1]) {
+          for (let bay = 0; bay < 8; bay++)
+            box(luminaire, 74.5 + side * 5.24, bottom - 0.021, 59.91 + bay * 5.44, 0.29, 0.045, 1.61)
         }
-        box(dark, x, (h + 4.16) / 2, z - 0.68, 0.29, h - 4.16, 0.065)
-        if (n % 4 === 0) box(metal, x, (h + 4.2) / 2, z - 0.68, 0.45, h - 4.19, 0.12)
       }
-    }
-    for (const x of [65.86, 83.14]) {
-      for (let level = 1; level <= 3; level++) {
-        box(dark, x, 3.97 + level * 3.44, 78.8, 0.2, 0.26, 43.7)
-        box(metal, x, 3.86 + level * 3.44, 78.8, 0.28, 0.045, 43.7)
-        box(dark, x, 2.96 + level * 3.44, 78.8, 0.22, 0.089, 43.6)
+      if (!roofLevel) {
+        if (i === 0) box(paving, 74.5, 3.99, 79.5, 18.8, 0.24, 44)
+        box(white, 74.5, base - 0.26, 79.7, 17.3, 0.33, 42.5)
+        box(edge, 74.5, base - 0.05, 79.23, 16.97, 0.1, 43.55)
+        // Open central passage with offices either side. Furnishing layout is inferred.
+        box(office, 74.5, base + 1.351, 57.29, 16.91, 2.702, 0.17)
+        for (const side of [-1, 1]) {
+          const center = 74.5 + side * 5.24
+          for (let j = 0; j < 8; j++) {
+            const z = 59.91 + j * 5.44
+            if (j < 7) {
+              box(office, center, base + 1.355, z + 2.68, 6.37, 2.71, 0.13)
+              if (i || side < 0 || j !== 1) {
+                box(ceiling, center - side * 3.11, base + 1.35, z - 0.04, 0.16, 2.7, 5.31)
+                box(dark, center - side * 3.11, base + 1.04, z - 1.18, 0.22, 2.09, 0.94)
+                box(metal, center - side * 3.11, base + 1.02, z - 0.86, 0.32, 0.045, 0.15)
+                box(blue, center - side * 3.11, base + 1.69, z - 1.19, 0.26, 0.38, 0.69)
+              }
+            }
+            if (!i && side > 0 && j === 1) {
+              box(timber, 78.65, base + 0.51, z + 1.29, 2.24, 1.02, 0.79)
+              box(paving, 78.65, base + 1.06, z + 1.29, 2.34, 0.1, 0.89)
+              box(dark, 78.74, base + 1.27, z + 1.32, 0.49, 0.34, 0.08)
+              continue
+            }
+            // Each floor has a shared meeting area at the fully glazed end.
+            if (j === 7) {
+              if (side < 0) {
+                box(timber, 74.5, base + 0.74, z, 5.58, 0.075, 1.42)
+                for (const end of [-1, 1]) {
+                  box(office, 74.5 + 2.37 * end, base + 0.35, z, 0.11, 0.71, 1.23)
+                  for (let seat = -2; seat <= 2; seat++) {
+                    const sx = 74.5 + seat * 1.1
+                    box(blue, sx, base + 0.71, z + end * 1.18, 0.5, 0.67, 0.1)
+                    box(dark, sx, base + 0.42, z + end * 0.94, 0.54, 0.1, 0.51)
+                    box(metal, sx, base + 0.19, z + end * 0.94, 0.16, 0.39, 0.16)
+                  }
+                }
+              }
+              continue
+            }
+            box(timber, center + side, base + 0.74, z, 0.9, 0.075, 2.16)
+            for (const sign of [-1, 1]) box(office, center + side, base + 0.35, z + sign * 0.9, 0.76, 0.71, 0.09)
+            box(dark, center + side * 1.24, base + 1.06, z, 0.11, 0.44, 0.77)
+            box(dark, center + side * 0.78, base + 0.794, z, 0.17, 0.032, 0.48)
+            box(metal, center + side * 1.24, base + 0.84, z, 0.06, 0.2, 0.12)
+            box(blue, center + side * 0.12, base + 0.65, z, 0.14, 0.85, 0.54)
+            box(dark, center + side * 0.39, base + 0.41, z, 0.52, 0.12, 0.58)
+            box(metal, center + side * 0.39, base + 0.18, z, 0.11, 0.36, 0.11)
+          }
+        }
       }
-      const side = x < 74 ? -1 : 1
-      for (let k = 0; k < 13; k++) {
-        const lo = 4.06 + k,
-          za = 53.29 + k * 0.37
-        box(white, x - side * 0.09, lo + 0.5, za + (57.8 - za) / 2, 0.38, 1, 57.8 - za)
+      for (let n = 0; n < 32; n++) {
+        const z = 57.8 + 1.36 * n
+        const height = Math.min(upper, top(z)) - bottom
+        for (const x of [65.99, 83.01]) {
+          const mat = glassShades[(Math.min(i, 2) * 43 + n * 17 + Math.floor(n / 3)) % 4]
+          box(mat, x, bottom + height / 2, z, 0.023, height - 0.036, 1.355)
+          const mullion = n % 4 === 0
+          box(mullion ? metal : dark, x, bottom + height / 2, z - 0.68,
+            mullion ? 0.45 : 0.29, height - 0.024, mullion ? 0.12 : 0.065)
+        }
       }
-      sheet(x, 0.7, 1.5, 53, 4.06, 58, 17.6, white)
-      sheet(x, 0.7, 1.5, 101, 14.68, 103, 4.06, white)
+      const frontSlope = 5 / 13.54
+      const frontMid = (bottom + upper) / 2
+      const frontZ = 53 + (frontMid - 4.06) * frontSlope
+      const rearTop = Math.min(upper, 14.96), rearMid = (bottom + rearTop) / 2
+      const rearSlope = -2 / 10.62
+      for (const x of [65.86, 83.14]) {
+        if (i > 0) {
+          box(dark, x, bottom + 0.35, 78.8, 0.2, 0.26, 43.7)
+          box(metal, x, bottom + 0.24, 78.8, 0.28, 0.045, 43.64)
+        }
+        if (!roofLevel) {
+          box(dark, x, upper - 0.66, 78.8, 0.22, 0.089, 43.6)
+          box(dark, x < 74 ? 65.99 : 83.01, upper - 0.039, 78.91, 0.46, 0.07, 43.55)
+        }
+        box(white, x, frontMid, frontZ, 0.7, upper - bottom, 1.58, 0, 0, 0, frontSlope)
+        box(white, x, rearMid, 103 + (rearMid - 4.06) * rearSlope,
+          0.7, rearTop - bottom, 1.54, 0, 0, 0, rearSlope)
+      }
+      box(white, 74.5, frontMid, frontZ, 18.45, upper - bottom - 0.006, 1.38, 0, 0, 0, frontSlope)
+      for (const side of [-1, 1]) {
+        box(white, 74.5 + side * 7.425, rearMid, 101.25, 2.85, rearTop - bottom - 0.016, 0.6)
+        // Side returns close the wedge between each angled edge and the curtain wall.
+        if (!roofLevel) {
+          const z0 = 53.67 + (bottom - 4.06) * frontSlope
+          box(paving, 74.5 + side * 8.51, frontMid, (z0 + 57.12) / 2, 0.34, upper - bottom - 0.028, 57.12 - z0)
+          box(paving, 74.5 + side * 8.51, rearMid, 101.03, 0.34, rearTop - bottom - 0.03, 0.74)
+        }
+      }
+      box(dark, 74.5, bottom + 0.231, 101.25, 12, 0.39, 0.57)
+      box(windowGlass, 74.5, rearMid, 101.64, 12, rearTop - bottom - 0.046, 0.025)
+      for (let j = 0; j <= 8; j++) box(metal, 68.5 + j * 1.5, rearMid, 101.76, 0.075, rearTop - bottom - 0.032, 0.13)
+      box(metal, 74.5, bottom + 0.32, 101.76, 12, 0.13, 0.095)
+      if (!roofLevel) {
+        box(dark, 74.5, upper - 0.041, 101.72, 12, 0.072, 0.22)
+        flush(true, levels[i])
+      }
     }
     for (const [za, zb] of [
       [58, 70],
@@ -559,13 +694,8 @@ export function landscape(scene: T.Group, m: any) {
     ]) {
       sheet(74.5, 18.42, 1.35, za, top(za), zb, top(zb), white)
       sheet(74.5, 16.97, 0.11, za, top(za) + 0.68, zb, top(zb) + 0.68, paving)
-      for (let z = za + 2; z < zb; z += 2) box(edge, 74.5, top(z) + 0.735, z, 16.98, 0.014, 0.024)
+      for (let z = za + 2; z < zb; z += 2) box(edge, 74.5, top(z) + 0.747, z, 16.98, 0.014, 0.024)
     }
-    sheet(74.5, 18.45, 1.3, 53, 4.08, 58, 17.6, white)
-    box(white, 74.5, 9.52, 101.25, 17.7, 10.87, 0.6)
-    box(glass, 74.5, 9.52, 101.58, 12, 10.84, 0.22)
-    for (let j = 0; j <= 8; j++) box(metal, 68.5 + j * 1.5, 9.52, 101.76, 0.075, 10.86, 0.13)
-    for (let j = 0; j < 4; j++) box(metal, 74.5, 4.28 + j * 3.44, 101.76, 12, 0.13, 0.13)
     for (let j = 0; j < 3; j++) {
       box(concrete, 74.5, 15.7, 86 + j * 3, 7.5, 0.49, 2.4)
       for (let c = 0; c < 4; c++) box(blue, 71.8 + c * 1.8, 16, 86 + j * 3, 1.7, 0.12, 2.22)
@@ -574,6 +704,7 @@ export function landscape(scene: T.Group, m: any) {
       box(concrete, 74, 18.6, 61.7 + j * 1.82, 10, 0.47, 1.51)
       for (let i = 0; i < 5; i++) box(glass, 70 + i * 2, 18.88, 61.7 + j * 1.82, 1.92, 0.12, 1.42)
     }
+    flush(true, levels[3])
     // Breezeway from management entrance to pump station
     for (let j = 0; j <= 5; j++) {
       const z = 26.8 + j * 5.22
@@ -581,9 +712,9 @@ export function landscape(scene: T.Group, m: any) {
         box(white, 67.6 + s * 1.77, 5.9, z, 0.22, 4.05, 0.24, 0, s * 0.13)
         box(white, 67.6 + s * 1.42, 6.74, z, 0.18, 2.48, 0.2, 0, -s * 0.5)
       }
-      box(metal, 67.6, 7.77, z, 5.7, 0.16, 0.2)
+      box(metal, 67.6, 7.77, z, 5.7, 0.16, 0.26)
     }
-    box(glass, 67.6, 7.93, 39.9, 5.7, 0.11, 26.36)
+    box(canopy, 67.6, 7.93, 39.9, 5.7, 0.04, 26.36)
     for (let j = 0; j < 5; j++) box(white, 64.8 + j * 1.4, 8.01, 39.9, 0.13, 0.22, 26.45)
     box(white, 85.3, 7.48, 63, 4.8, 0.24, 9.3)
     for (const z of [59, 66]) box(metal, 87, 5.7, z, 0.15, 3.52, 0.15)
@@ -591,7 +722,7 @@ export function landscape(scene: T.Group, m: any) {
     for (const z of [57, 61, 62, 64, 65, 69]) box(metal, 83.43, 5.79, z, 0.17, 3.7, 0.078)
     box(metal, 83.44, 6.92, 63, 0.19, 0.12, 4)
     for (const z of [62.85, 63.15]) box(metal, 83.52, 5.53, z, 0.08, 0.87, 0.064)
-    for (let i = 0; i < 3; i++) box(paving, 84.6 - i * 0.32, 3.95 + i * 0.11, 63, 2.58 - i * 0.64, 0.118, 5.1)
+    for (let i = 0; i < 3; i++) box(paving, 84.6 - i * 0.32, 3.95 + i * 0.11, 63, 2.58 - i * 0.64, 0.118, 5.1 - i * 0.05)
     for (let z = 72; z < 101; z += 7.85) box(metal, 83.52, 4.29, z, 0.1, 0.16, 0.54)
   }
   management()
@@ -664,7 +795,10 @@ export function landscape(scene: T.Group, m: any) {
   for (let z = -38; z < 120; z += 22) if (z !== 28) light(97, z, -1)
   for (let x = 110; x < 380; x += 24) light(x, 25)
   for (let z = -310; z <= 320; z += 27) light(-73.2, z)
-  for (let z = -280; z < 280; z += 8) if (Math.abs(z - 18) > 5) box(line, -69, 3.893, z, 0.12, 0.01, 4.7)
+  for (let z = -280; z < 280; z += 8) {
+    if (Math.abs(z - 18) < 6 || Math.abs(z + 258) < 7 || Math.abs(z - 274) < 15) continue
+    box(line, -69, lane + 0.009, z, 0.12, 0.01, 4.7)
+  }
   for (let x = 106; x < 420; x += 7) box(yellow, x, 3.89, 21, 3.8, 0.013, 0.11)
   car(-69 + 1.9, -23, blue, true)
   car(-71.2, 97, line, true)
@@ -710,6 +844,100 @@ export function landscape(scene: T.Group, m: any) {
     if (flap) lan.push(group)
     else wan.push(group)
   }
+  // Inferred twin-drum windlass for each 6 m bay. The two outgoing ropes
+  // leave the drum tangentially at the centre line of the gate slot.
+  const drumY = 8.71, gateZ = 13.05, pitchRadius = 0.33, ropeSpan = 1.74
+  const hoists: { shaft: T.Mesh; ropes: T.Mesh[] }[] = []
+  const satin = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.39, metalness: 0.48 })
+  const cableSteel = new T.MeshStandardMaterial({ color: 0x444b50, roughness: 0.62, metalness: 0.5 })
+  const cableGeo = new T.CylinderGeometry(0.024, 0.024, 1, 12).translate(0, -0.5, 0)
+  // Both the static motor and its moving shaft are shared between bays;
+  // combine the flanges, coiled cable, inspection marks and fasteners once.
+  function hoistParts(rotating: boolean) {
+    const parts: T.BufferGeometry[] = []
+    function piece(geo: T.BufferGeometry, x: number, y: number, z: number, color: number) {
+      const rgb = new T.Color(color)
+      const values = new Float32Array(3 * geo.attributes.position.count)
+      for (let k = 0; k < values.length; k += 3) rgb.toArray(values, k)
+      geo.setAttribute('color', new T.BufferAttribute(values, 3))
+      parts.push(geo.translate(x, y, z))
+    }
+    function shaft(x: number, radius: number, length: number, color: number) {
+      piece(new T.CylinderGeometry(radius, radius, length, 40).rotateZ(-Math.PI / 2), x, 0, 0, color)
+    }
+    const enamel = 0x397077, iron = 0x586269, rim = 0xc99239
+    if (rotating) {
+      shaft(0, 0.092, 5.46, iron)
+      for (const side of [-1, 1]) {
+        const x = side * ropeSpan
+        shaft(x, 0.304, 1.26, iron)
+        for (let j = -11; j <= 11; j++) {
+          const winding = new T.TorusGeometry(pitchRadius, 0.0245, 6, 36).rotateY(Math.PI / 2)
+          piece(winding, x + j * 0.051, 0, 0, j % 2 ? 0x858e91 : 0x717a7f)
+        }
+        for (const end of [-1, 1]) {
+          const face = x + end * 0.63
+          shaft(face, 0.454, 0.072, enamel)
+          shaft(face + end * 0.047, 0.17, 0.072, iron)
+          // Contrast bands on both drum lips make rotation legible even
+          // through the tinted curtain wall.
+          for (const a of [0.7, 0.7 + Math.PI])
+            piece(new T.BoxGeometry(0.083, 0.19, 0.045).rotateX(a),
+              face, -Math.sin(a) * 0.442, Math.cos(a) * 0.442, 0xf8bb39)
+          for (let j = 0; j < 8; j++) {
+            const angle = j * Math.PI / 4
+            const bolt = new T.CylinderGeometry(0.023, 0.023, 0.035, 6).rotateZ(Math.PI / 2)
+            piece(bolt, face + end * 0.046, Math.sin(angle) * 0.24, Math.cos(angle) * 0.24, 0xc0c3bd)
+          }
+        }
+        shaft(side * 0.56, 0.157, 0.24, rim)
+      }
+    } else {
+      // Motor, finned housing and coupling on the dry side of the deck.
+      shaft(0, 0.238, 0.98, enamel)
+      for (let j = 0; j < 16; j++) {
+        const a = j * Math.PI / 8
+        piece(new T.BoxGeometry(0.69, 0.065, 0.026).rotateX(a),
+          0, Math.cos(a) * 0.25, Math.sin(a) * 0.25, 0x528b8b)
+      }
+      shaft(-0.49, 0.257, 0.17, iron)
+      shaft(0.47, 0.253, 0.093, iron)
+      shaft(0.64, 0.117, 0.3, rim)
+      piece(new T.BoxGeometry(0.28, 0.15, 0.24), -0.11, 0.293, 0, enamel)
+    }
+    const result = mergeGeometries(parts)
+    for (const part of parts) part.dispose()
+    return result
+  }
+  const shaftGeo = hoistParts(true), motorGeo = hoistParts(false)
+  function windlass(x: number, bay: number) {
+    const shaft = addGeo(shaftGeo, satin, true)
+    shaft.name = '万弓塘河 · ' + (bay + 1) + ' 号卷扬轴'
+    shaft.position.set(x, drumY, gateZ - pitchRadius)
+    const motor = addGeo(motorGeo, satin, true)
+    motor.position.set(x - 0.37, 8.39, 11.56)
+    box(dark, x, 8.044, 11.58, 2.2, 0.16, 0.93)
+    box(gateMat, x + 0.53, 8.424, 11.99, 0.41, 0.62, 1.32)
+    box(gateMat, x, 8.59, 12.55, 0.8, 0.73, 0.75)
+    box(metal, x, 8.985, 12.55, 0.87, 0.075, 0.79)
+    const ropes: T.Mesh[] = []
+    for (const sign of [-1, 1]) {
+      for (const dx of [0.85, 2.598]) {
+        const bx = x + sign * dx
+        box(dark, bx, 8.09, 12.98, 0.36, 0.24, 1.72)
+        box(gateMat, bx, 8.473, 12.72, 0.23, 0.56, 0.44)
+        box(metal, bx, 8.771, 12.72, 0.28, 0.091, 0.46)
+        for (const dz of [-0.46, 0.91]) box(metal, bx, 8.241, 12.72 + dz, 0.086, 0.068, 0.086)
+      }
+      const rope = addGeo(cableGeo, cableSteel)
+      rope.name = '万弓塘河 · ' + (bay + 1) + ' 号钢丝绳'
+      rope.position.set(x + sign * ropeSpan, drumY, gateZ)
+      ropes.push(rope)
+      const eye = addGeo(new T.BoxGeometry(0.17, 0.19, 0.16), metal, true, wan[bay])
+      eye.position.set(sign * ropeSpan, 5.412, 0)
+    }
+    hoists.push({ shaft, ropes })
+  }
   // 万弓塘河 4×6m. The service road follows the bridge on the upstream side.
   box(concrete, 182.7, 3.45, 20.9, 41.6, 0.69, 7.5)
   for (const side of [-1, 1]) {
@@ -730,28 +958,53 @@ export function landscape(scene: T.Group, m: any) {
   for (let k = 0; k < 4; k++) {
     const x = 171.45 + 7.5 * k
     leaf(x, 13.05, 6.1, 5.36, false)
+    // Overhead supports and the interior gallery remain visible between bays.
+    // Leave the gate shaft open through the gallery, including at full stroke.
+    box(office, x, 7.86, 10.9825, 7.12, 0.22, 3.295)
+    box(office, x, 7.86, 14.8775, 7.12, 0.22, 2.815)
+    for (const sign of [-1, 1]) {
+      box(office, x + sign * 3.36, 7.86, gateZ, 0.4, 0.22, 0.84)
+      box(yellow, x, 7.979, gateZ + sign * 0.49, 6.3, 0.021, 0.1)
+    }
+    windlass(x, k)
+    for (const edgeZ of [9.47, 16.15]) {
+      for (const h of [8.4, 8.92]) box(metal, x, h, edgeZ, 7.1, 0.051, 0.062)
+      for (let j = -2; j <= 2; j++) box(metal, x + j * 1.57, 8.445, edgeZ, 0.061, 1.01, 0.057)
+    }
+    for (const side of [-1, 1]) {
+      box(metal, x + side * 2.54, 7.06, 14.1, 0.17, 5.1, 0.26)
+      box(gateMat, x + side * 1.98, 5.54, 11.65, 1.01, 1.92, 1.23)
+      box(dark, x + side * 1.98, 5.99, 12.28, 0.53, 0.32, 0.05)
+    }
     for (const z of [9.06, 16.72]) {
-      box(glass, x, 7.21, z, 6.84, 5.2, 0.27)
+      box(windowGlass, x, 7.21, z, 6.84, 5.2, 0.025)
       for (const y of [6.27, 9.07]) box(metal, x, y, z, 6.84, 0.071, 0.33)
       for (let j = -2; j <= 2; j++) box(metal, x + j * 1.44, 7.21, z, 0.07, 5.24, 0.38)
       box(white, x, 7.22, z, 7.5, 0.39, 0.48)
     }
   }
-  box(white, 182.7, 4.16, 12.89, 30.66, 0.75, 8.42)
-  box(white, 182.7, 10.05, 12.89, 31, 0.81, 8.42)
-  box(paving, 182.7, 10.48, 12.89, 30, 0.08, 7.38)
+  box(white, 182.7, 4.16, 10.655, 30.66, 0.75, 3.95)
+  box(white, 182.7, 4.16, 15.285, 30.66, 0.75, 3.63)
+  for (const x of [167.95, 175.2, 182.7, 190.2, 197.45]) box(edge, x, 4.16, gateZ, 0.82, 0.73, 0.84)
   for (const x of [167.43, 197.98]) {
     box(white, x, 7.06, 12.89, 0.22, 5.88, 8.16)
     box(dark, x, 6.3, 12.89, 0.24, 4.17, 3.24)
     for (let j = 0; j < 15; j++) box(metal, x, 4.51 + j * 0.26, 12.89, 0.32, 0.08, 3.27)
   }
+  for (const z of [9, 16.8]) {
+    for (const x of [175.2, 182.7, 190.2]) box(metal, x, 6.9, z + (z < 10 ? -0.19 : 0.19), 0.09, 5.54, 0.11)
+  }
+  flush()
+  box(white, 182.7, 10.05, 12.89, 31, 0.81, 8.42)
+  box(paving, 182.7, 10.48, 12.89, 30, 0.08, 7.38)
+  for (let k = 0; k < 4; k++) box(luminaire, 171.45 + 7.5 * k, 9.6, 12.81, 2.11, 0.11, 0.31)
   // Roof lightning conductors, parapet scuppers and the entrance lintel.
   for (const z of [9, 16.8]) {
     box(metal, 182.7, 10.71, z, 30.26, 0.033, 0.038)
     for (let x = 167.7; x < 198; x += 2.5) box(metal, x, 10.54, z, 0.032, 0.36, 0.032)
     for (const x of [167.85, 197.55]) box(metal, x, 11.06, z, 0.048, 1.46, 0.048)
-    for (const x of [175.2, 182.7, 190.2]) box(metal, x, 7.09, z + (z < 10 ? -0.19 : 0.19), 0.09, 6.21, 0.11)
   }
+  flush(true, wanRoof)
   if (typeof document !== 'undefined') {
     const plaque = document.createElement('canvas')
     plaque.width = 1024
@@ -769,7 +1022,7 @@ export function landscape(scene: T.Group, m: any) {
       const obj = new T.Mesh(new T.PlaneGeometry(8.38, 0.76), label)
       if (sign < 0) obj.rotation.y = Math.PI
       obj.position.set(182.7, 10.05, 12.89 + sign * 4.252)
-      root.add(obj)
+      wanRoof.add(obj)
     }
   }
   // 岚山排水闸 3×5m. Hinged leaves rotate about their sills.
@@ -787,7 +1040,7 @@ export function landscape(scene: T.Group, m: any) {
   }
   for (const z of [-226.5, -220.25, -213.75, -207.5]) {
     box(paving, 97.51, 3.827, z, 12.14, 0.14, 1.54)
-    rail([91.59, z], [103.5, z])
+    rail([91.77, z], [103.5, z])
   }
   rail([103.29, -253], [103.29, -226.8])
   for (let z = -249; z < -231; z += 3.6) tree(99, z, 3.5 + rand() * 2)
@@ -797,6 +1050,8 @@ export function landscape(scene: T.Group, m: any) {
       [89, -193],
     ],
     4.96,
+    asphalt,
+    crossing,
   )
   for (const x of [86.42, 91.58]) rail([x, -250], [x, -205])
 
@@ -812,6 +1067,8 @@ export function landscape(scene: T.Group, m: any) {
         [740, z],
       ],
       w,
+      asphalt,
+      bridge,
     )
     box(concrete, 0, 3.39, z, span, 0.9, w)
     for (let i = 1; i < count; i++) {
@@ -821,8 +1078,8 @@ export function landscape(scene: T.Group, m: any) {
     }
     for (const s of [-1, 1]) rail([-span / 2, z + s * (w / 2 - 0.26)], [span / 2, z + s * (w / 2 - 0.26)])
     for (let i = -200; i < 200; i += 8) {
-      box(line, i, 3.901, z, 4.42, 0.01, 0.14)
-      if (w > 10) for (const side of [-1, 1]) box(line, i, 3.901, z + side * 5, 4.42, 0.01, 0.14)
+      box(line, i, bridge + 0.01, z, 4.42, 0.01, 0.14)
+      if (w > 10) for (const side of [-1, 1]) box(line, i, bridge + 0.01, z + side * 5, 4.42, 0.01, 0.14)
     }
     for (let i = 0; i < 7; i++)
       car(-93 + 28 * i + rand() * 15, z + (i % 2 ? -2.17 : 2.17), [white, blue, dark, line][i % 4])
@@ -855,7 +1112,7 @@ export function landscape(scene: T.Group, m: any) {
         [a + dx, b + dz],
         [a, b + dz],
       ]) {
-        fp.push(p, 3.858, q)
+        fp.push(p, 3.845, q)
         fc.push(v.r, v.g, v.b)
         fu.push(p, q)
       }
@@ -910,7 +1167,11 @@ export function landscape(scene: T.Group, m: any) {
   function house(x: number, z: number, w: number, d: number, floors: number) {
     const y = ground + 3.27 * floors,
       wall = rand() > 0.48 ? pathway : white
-    box(asphalt, x + 0.9, 3.863, z + 1, w + 3, 0.03, d + 4)
+    // Matching world-space UVs on adjacent house drives. Trim the
+    // apron to fit its parcel even when neighboring facades are wider.
+    const rx = Math.min(w / 2 + 0.5, 9.4)
+    const rz = Math.min(d / 2 + 0.8, 7.9)
+    flat(asphalt, [[x - rx, z - rz], [x + rx, z - rz], [x + rx, z + rz], [x - rx, z + rz]], lane)
     box(edge, x, ground + 0.25, z, w + 0.38, 0.5, d + 0.28)
     tree(x - w / 2 + 0.7, z + d / 2 + 1.5, 5 + rand() * 8)
     if (rand() > 0.35) tree(x + w / 2 - 1, z + d / 2 + 1.4, 4 + rand() * 5)
@@ -970,7 +1231,7 @@ export function landscape(scene: T.Group, m: any) {
       [-209, 147],
       [-84, 147],
     ],
-    3.84,
+    3.85,
   )
   for (let j = 0; j < 3; j++)
     for (let i = 0; i < 3; i++) {
@@ -995,8 +1256,8 @@ export function landscape(scene: T.Group, m: any) {
   }
   for (let j = 0; j < 12; j++) {
     const z = -190 + j * 16
-    if (rand() > 0.51) house(-240 - rand() * 3, z, 14 + rand() * 6, 9 + rand() * 4, 2 + Math.round(rand()))
-    if (rand() > 0.56) house(-261 - rand() * 3, z, 14 + rand() * 6, 9 + rand() * 4, 2 + Math.round(rand()))
+    if (rand() > 0.51) house(-240 - rand() * 3, z, 14 + rand() * 3, 9 + rand() * 4, 2 + Math.round(rand()))
+    if (rand() > 0.56) house(-261 - rand() * 3, z, 14 + rand() * 3, 9 + rand() * 4, 2 + Math.round(rand()))
   }
   for (let j = 0; j < 9; j++)
     house(-99 - j * 22, 307 + rand() * 7, 15 + rand() * 5, 10 + rand() * 7, 2 + Math.round(rand()))
@@ -1073,11 +1334,14 @@ export function landscape(scene: T.Group, m: any) {
 
   function update(s: State) {
     wan.forEach((o, k) => {
-      o.position.y = -1.87 + T.MathUtils.clamp(s.wan[k], 0, 4.5)
+      const lift = T.MathUtils.clamp(s.wan[k], 0, 4.5)
+      o.position.y = -1.87 + lift
+      hoists[k].shaft.rotation.x = -lift / pitchRadius
+      for (const rope of hoists[k].ropes) rope.scale.y = drumY - (o.position.y + 5.46)
     })
     lan.forEach((o, k) => {
       o.rotation.x = (-T.MathUtils.clamp(s.lan[k] / 4.5, 0, 1) * Math.PI) / 2
     })
   }
-  return { trees: trees.filter(([x, , z]) => !onPath(x, z)), update }
+  return { trees: trees.filter(([x, , z]) => !onPath(x, z)), update, splitManagement, splitWan }
 }

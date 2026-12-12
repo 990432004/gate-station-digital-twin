@@ -22,13 +22,42 @@ export function initial() {
 }
 export type Params = ReturnType<typeof initial>
 export type State = Params & { cut: boolean }
+function outletPower(s: Params, n: number) {
+  const i = n >> 1
+  // The shared maintenance leaf masks its own 6 m high intake.
+  // The remaining 4.5 m provides clearance for horizontal travel.
+  const intake = Math.abs(s.intake - i) < 0.001 ? Math.max(0, Math.min(1, s.intakeLift / 6)) : 1
+  return (s.pumps[i] / 150) * intake * (Math.min(s.work[n], s.emergency[n]) / 6)
+}
 export function discharge(s: Params, i: number) {
-  const fraction = (n: number) => Math.min(s.work[n], s.emergency[n]) / 6
-  return (((50 * s.pumps[i]) / 150) * (fraction(i * 2) + fraction(i * 2 + 1))) / 2
+  return 25 * (outletPower(s, i * 2) + outletPower(s, i * 2 + 1))
 }
 export function flow(s: Params) {
   return s.pumps.reduce((q, _, i) => q + discharge(s, i), 0)
 }
+// Dimensionless visual intensities, not a hydraulic rating curve. The branch
+// has no separate gauge, so use the midpoint stage between the two pools.
+export function currentTargets(s: Params, out = new Float32Array(23)) {
+  const head = Math.max(0, s.level - s.tail)
+  const gravity = (lift: number, drop: number) => Math.min(1, Math.sqrt(lift / 4.5) * Math.sqrt(drop / 0.85))
+  s.gates.forEach((lift, i) => {
+    const limit = Math.abs(s.repair - i) < 0.001 ? s.repairLift : 4.5
+    out[i] = gravity(Math.min(lift, limit), head)
+  })
+  for (let j = 0; j < 10; j++) out[6 + j] = outletPower(s, j)
+  s.wan.forEach((lift, i) => (out[16 + i] = gravity(lift, head / 2)))
+  s.lan.forEach((angle, i) => (out[20 + i] = gravity(angle, head / 2)))
+  return out
+}
+
+export function advanceCurrents(energy: Float32Array, target: Float32Array, dt: number) {
+  for (let i = 0; i < energy.length; i++) {
+    const k = target[i] > energy[i] ? 3.4 : 1.25
+    energy[i] += (target[i] - energy[i]) * (1 - Math.exp(-k * dt))
+    if (dt > 0 && target[i] === 0 && energy[i] < 0.001) energy[i] = 0
+  }
+}
+
 const rate: Record<keyof Params, number> = {
   level: 0.48,
   tail: 0.48,

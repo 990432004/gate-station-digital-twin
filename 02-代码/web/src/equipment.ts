@@ -57,6 +57,153 @@ const yellow = 0xf2a927,
   ochre = 0xbb711e,
   red = 0xc0442c
 
+// Satin-finished steel receives broad ceiling reflections with narrow highlights
+// from the hall's skylight strips. Only the machinery uses this local probe.
+function shopLight() {
+  const w = 256,
+    h = 128,
+    pixels = new Uint16Array(w * h * 4)
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const u = (x + 0.5) / w,
+        v = (y + 0.5) / h
+      const strip = Math.max(0, Math.cos(tau * u * 4)) ** 8
+      const roof = Math.max(0, 1 - Math.abs(v - 0.73) * 14)
+      const n =
+        0.085 +
+        0.19 * v +
+        (v > 0.5 ? 0.27 : 0) +
+        strip * (v > 0.47 && v < 0.68 ? 2.2 : 0) +
+        roof * (1.9 + strip * 4)
+      pixels.set([n * 0.94, n, n * 1.075, 1].map(T.DataUtils.toHalfFloat), 4 * (x + y * w))
+    }
+  const env = new T.DataTexture(pixels, w, h, T.RGBAFormat, T.HalfFloatType)
+  env.mapping = T.EquirectangularReflectionMapping
+  env.minFilter = env.magFilter = T.LinearFilter
+  env.needsUpdate = true
+  return env
+}
+
+// Six-strand lay and the finer individual wires share a mipmapped height map.
+function wireFinish(envMap: T.Texture) {
+  const w = 256,
+    h = 256,
+    data = new Uint8Array(w * h * 4)
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const u = x / w,
+        v = y / h
+      const strand = Math.pow(0.5 + 0.5 * Math.cos(tau * 6 * (v + u)), 0.26)
+      const wire = 0.5 + 0.5 * Math.cos(tau * (48 * v + 32 * u))
+      const n = 18 + Math.round(211 * strand * (0.68 + 0.32 * wire))
+      data.set([n, n, n, 255], 4 * (y * w + x))
+    }
+  const map = new T.DataTexture(data, w, h)
+  map.wrapS = map.wrapT = T.RepeatWrapping
+  map.generateMipmaps = true
+  map.minFilter = T.LinearMipMapLinearFilter
+  map.magFilter = T.LinearFilter
+  map.anisotropy = 4
+  map.needsUpdate = true
+  return new T.MeshStandardMaterial({
+    map,
+    bumpMap: map,
+    bumpScale: 0.18,
+    envMap,
+    metalness: 0.8,
+    roughness: 0.28,
+    color: 0xb1bbc0,
+    side: T.DoubleSide,
+  })
+}
+
+const pitch = 0.05,
+  drumR = 0.35,
+  wheelR = 0.23,
+  socketZ = 2 * wheelR - drumR,
+  reserve = 11
+// A continuous two-part line per pick point. As the gate rises, twice its
+// displacement is taken up on the drum. The rope exit traverses the barrel.
+function mainRopes(group: T.Group, finish: T.Material) {
+  const sides = 8,
+    wraps = 356,
+    arc = 18,
+    rows = wraps + arc + 4
+  const n = rows * (sides + 1) * 12,
+    pos = new T.BufferAttribute(new Float32Array(n * 3), 3)
+  const normal = new T.BufferAttribute(new Float32Array(n * 3), 3)
+  const uv = new T.BufferAttribute(new Float32Array(n * 2), 2)
+  const indices: number[] = []
+  for (let row = 0; row < 12 * rows; row++)
+    if (row % rows !== 0)
+      for (let j = 0; j < sides; j++) {
+        const p = row * (sides + 1) + j,
+          q = p - sides - 1
+        indices.push(p, q + 1, q, p, p + 1, q + 1)
+      }
+  const geo = new T.BufferGeometry()
+  geo.setIndex(indices)
+  geo.setAttribute('position', pos)
+  geo.setAttribute('normal', normal)
+  geo.setAttribute('uv', uv)
+  const ropes = new T.Mesh(geo, finish)
+  ropes.name = '工作闸门 · 双吊点钢丝绳'
+  ropes.castShadow = true
+  ropes.frustumCulled = false
+  group.add(ropes)
+  const circle = Array.from({ length: sides + 1 }, (_, j) => [
+    Math.cos((j * tau) / sides),
+    Math.sin((j * tau) / sides),
+  ])
+  pos.setUsage(T.DynamicDrawUsage)
+  normal.setUsage(T.DynamicDrawUsage)
+  uv.setUsage(T.DynamicDrawUsage)
+  const lifts: number[] = [],
+    offsets: number[] = []
+  function set(i: number, lift: number, dy = 0) {
+    if (lifts[i] === lift && offsets[i] === dy) return
+    offsets[i] = dy
+    lifts[i] = lift
+    const turns = reserve + (lift * 2) / (tau * drumR),
+      lead = turns * pitch - 0.505,
+      bottom = 2.63 + lift + 0.34
+    for (let side = 0; side < 2; side++) {
+      const x = gateX[i] + (side === 0 ? -1 : 1) * 8 * 0.306
+      let k = (2 * i + side) * rows * (sides + 1),
+        length = 0
+      function ring(dx: number, y: number, z: number, ny: number, nz: number, length: number) {
+        for (let j = 0; j <= sides; j++) {
+          const nx = circle[j][0],
+            t = circle[j][1]
+          pos.setXYZ(k, x + dx + 0.023 * nx, y + 0.023 * t * ny, 16.7 + z + 0.023 * t * nz)
+          normal.setXYZ(k, nx, t * ny, t * nz)
+          uv.setXY(k++, length / 0.24, j / sides)
+        }
+      }
+      for (let j = 0; j <= wraps; j++) {
+        const f = j / wraps,
+          a = tau * turns * (1 - f),
+          c = Math.cos(a),
+          t = Math.sin(a)
+        length = tau * turns * f * drumR
+        ring(turns * f * pitch - 0.505, 9.68 + dy + drumR * t, -drumR * c, t, -c, length)
+      }
+      ring(lead, 9.17 + dy, -drumR, 0, -1, length + 0.51)
+      length += 9.68 + dy - bottom
+      for (let j = 0; j <= arc; j++) {
+        const a = (PI * j) / arc,
+          t = -Math.sin(a),
+          c = -Math.cos(a)
+        ring(0, bottom + wheelR * t, wheelR - drumR + wheelR * c, t, c, length + wheelR * a)
+      }
+      ring(0, 9.04 + dy, socketZ, 0, 1, length + wheelR * PI + 9.04 + dy - bottom)
+    }
+    pos.needsUpdate = normal.needsUpdate = uv.needsUpdate = true
+  }
+  for (let i = 0; i < 6; i++) set(i, 0)
+  return set
+}
+
 function metalSurface(m: T.MeshStandardMaterial) {
   const paint = new T.MeshStandardMaterial({ roughness: 0.48, metalness: 0.29 })
   if (m?.map) {
@@ -104,8 +251,13 @@ export function equipment(scene: T.Scene, m: any) {
     lower = new T.Group()
   base.name = '澥浦 · 机电系统'
   upper.name = '32t/5t 双梁桥机'
-  lower.name = '机组竖井与辅机层'
   scene.add(base, upper, lower)
+  const auxiliaries = new T.Group()
+  const gateSigns = new T.Group()
+  auxiliaries.name = '中间层 · 辅机间'
+  lower.name = '电机安装层 · 贯流泵'
+  gateSigns.name = '闸门编号'
+  scene.add(auxiliaries, gateSigns)
   const box = new T.BoxGeometry(),
     gateFace = panel()
   const cylinder = new T.CylinderGeometry(1, 1, 1, 18)
@@ -115,8 +267,31 @@ export function equipment(scene: T.Scene, m: any) {
   const runnerBlade = blade(),
     cap = new T.SphereGeometry(1, 32, 16)
   const halfLiner = new T.CylinderGeometry(1, 1, 1, 40, 1, true, -half, PI)
+  const envMap = shopLight()
+  const cable = wireFinish(envMap)
+  const setMainRope = mainRopes(base, cable)
   const steelPaint = metalSurface(m.metal)
-  const satin = new T.MeshStandardMaterial({ roughness: 0.35, metalness: 0.58, side: T.DoubleSide })
+  steelPaint.envMap = envMap
+  steelPaint.metalness = 0.46
+  steelPaint.roughness = 0.39
+  const journal = new T.CylinderGeometry(1, 1, 1, 36)
+  const ropeStem = new T.CylinderGeometry(1, 1, 1, 10, 1, true)
+  const cordUV = ropeStem.getAttribute('uv')
+  for (let j = 0; j < cordUV.count; j++) cordUV.setXY(j, 24 * cordUV.getY(j), cordUV.getX(j))
+  const barrel = new T.CylinderGeometry(1, 1, 1, 32, 1, true)
+  const wrapped = barrel.getAttribute('uv')
+  for (let j = 0; j < wrapped.count; j++) wrapped.setXY(j, 9 * wrapped.getX(j), wrapped.getY(j) * 21)
+  const secondary = cable.clone()
+  secondary.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <map_fragment>',
+      `
+      #include <map_fragment>
+      diffuseColor.rgb *= .34 + .66*pow(.5+.5*cos(6.2831853*(vMapUv.y+vMapUv.x/9.0)),.28);
+    `,
+    )
+  }
+  const satin = new T.MeshStandardMaterial({ roughness: 0.24, metalness: 0.84, envMap, side: T.DoubleSide })
   const steelShell = new T.MeshStandardMaterial({ roughness: 0.52, metalness: 0.34, side: T.DoubleSide })
   type Ref = { parent: T.Object3D; color: number; local: T.Matrix4 }
   type Batch = { host: T.Group; shape: T.BufferGeometry; refs: Ref[]; live: boolean }
@@ -284,6 +459,11 @@ export function equipment(scene: T.Scene, m: any) {
   })
 
   host = base
+  // Vertical offsets are applied in presentation space, never in the live
+  // travel/elevation values. Leaves stay in their slots during separation.
+  const pumpFloor = frame()
+  const gateFloor = frame()
+  const updateLines: Array<() => void> = []
   // Stiffened steel lift gates. Wire ropes and twin drums are tied to the
   // actual gate position, so reversing or pausing works without time drift.
   function liftGate(
@@ -299,10 +479,13 @@ export function equipment(scene: T.Scene, m: any) {
     const repair = kind === 'repair' || kind === 'intake',
       wide = width > 7
     const gate = frame(x, sill, z)
-    const weight = frame(x, deck, z),
+    const floor = kind === 'gate' || kind === 'repair' ? gateFloor : pumpFloor
+    const weight = frame(x, deck, z, floor),
       ropes = frame(x, deck, z)
     if (repair) weight.rotation.y = PI
     const drum = frame(0, 0.68, 0, weight)
+    const main = kind === 'gate'
+    const guide = frame(reserve * pitch - 0.505, 0, 0, weight)
     const spacing = width * 0.306,
       colour = kind === 'emergency' ? 0x8d4431 : repair ? 0x6d797b : blue
     const edge = kind === 'emergency' ? 0x592e25 : repair ? 0x414d4f : ocean
@@ -324,26 +507,91 @@ export function equipment(scene: T.Scene, m: any) {
         side = k * (width / 2 - 0.09)
       b(edge, side, height * 0.5, -0.015, 0.21, height, 0.66, gate)
       b(steel, side, height * 0.5, 0.33, 0.143, height, 0.06, gate)
-      b(steel, a, height + 0.12, 0, 0.28, 0.32, 0.26, gate)
-      rod(coal, a, height + 0.225, 0, 0.166, 0.35, 'x', gate)
-      // Wire pairs parallel to the guide slots, scaled around the top anchor.
-      b(steel, a, -0.5, -0.12, 0.045, 1, 0.045, ropes)
-      b(coal, a, -0.5, 0.12, 0.045, 1, 0.045, ropes)
+      const pulley = frame(a, height + 0.34, wheelR - drumR, gate)
+      const sheaveR = main ? wheelR : 0.226
+      ticks.push(() => {
+        pulley.rotation.x = (gate.position.y - sill) / sheaveR
+      })
+      for (const j of [-1, 1]) {
+        // Clevis plates, forged trunnion and cheeks of the travelling sheave.
+        b(colour, a + j * 0.126, height + 0.192, wheelR - drumR, 0.063, 0.421, 0.296, gate)
+        rod(edge, a + j * 0.126, height + 0.34, wheelR - drumR, 0.148, 0.066, 'x', gate)
+        rod(polished, a + j * 0.165, height + 0.34, wheelR - drumR, 0.076, 0.062, 'x', gate, nut)
+        rod(steel, j * 0.055, 0, 0, sheaveR + 0.034, 0.043, 'x', pulley)
+        b(ochre, j * 0.079, 0.185, 0, 0.018, 0.078, 0.034, pulley)
+      }
+      rod(coal, 0, 0, 0, sheaveR - 0.022, 0.078, 'x', pulley)
+      if (!main) {
+        for (const j of [-1, 1])
+          rod(polished, a, -0.5, wheelR - drumR + j * sheaveR, 0.021, 1, 'y', ropes, ropeStem)
+      }
       if (!repair) {
         for (const r of [-1, 1])
           b(coal, k * (width * 0.5 - 0.022), 0.5 * (deck + sill), z + r * 0.387, 0.1, deck - sill, 0.076)
       }
       // Axle supports and cable spools.
-      b(coal, a, 0.107, 0, 1.96, 0.18, 1.12, weight)
+      // Split base leaves the running rope and its dead end unobstructed.
       for (const j of [-1, 1]) {
-        b(colour, a + j * 0.78, 0.425, 0, 0.204, 0.65, 0.765, weight)
-        rod(edge, a + j * 0.78, 0.665, 0, 0.287, 0.252, 'x', weight)
-        rod(steel, a + j * 0.577, 0, 0, 0.467, 0.078, 'x', drum)
-        b(ochre, a + j * 0.62, 0, 0.311, 0.048, 0.095, 0.27, drum)
+        const seat = a + j * 0.78
+        b(coal, seat, 0.08, 0, 0.361, 0.149, 1.14, weight)
+        b(colour, seat, 0.353, 0, 0.204, 0.54, 0.705, weight)
+        rod(edge, seat, 0.68, 0, 0.257, 0.261, 'x', weight)
+        rod(steel, a + j * 0.577, 0, 0, 0.467, 0.073, 'x', drum, main ? journal : cylinder)
+        b(ochre, a + j * 0.62, 0, 0.311, 0.035, 0.095, 0.264, drum)
+        b(coal, a, 0.082, j * 0.51, 1.67, 0.15, 0.106, weight)
+        if (main) {
+          b(ocean, seat, 0.201, 0, 0.258, 0.101, 0.839, weight)
+          b(blue, seat, 0.668, 0, 0.31, 0.059, 0.661, weight)
+          rod(steel, seat + j * 0.151, 0.68, 0, 0.186, 0.072, 'x', weight, journal)
+          rod(brass, seat + j * 0.194, 0.68, 0, 0.122, 0.032, 'x', weight, journal)
+          rod(polished, seat + j * 0.22, 0.68, 0, 0.077, 0.042, 'x', weight, nut)
+          for (const l of [-1, 1]) {
+            rod(polished, seat, 0.722, l * 0.284, 0.042, 0.059, 'y', weight, nut)
+            rod(steel, seat, 0.177, l * 0.484, 0.049, 0.056, 'y', weight, nut)
+            b(blue, seat, 0.408, l * 0.258, 0.081, 0.395, 0.089, weight, -l * 0.56)
+          }
+          for (let r = 0; r < 6; r++) {
+            const theta = (tau * r) / 6
+            rod(
+              polished,
+              a + j * 0.618,
+              0.378 * Math.cos(theta),
+              0.378 * Math.sin(theta),
+              0.032,
+              0.023,
+              'x',
+              drum,
+              nut,
+            )
+          }
+          rod(brass, a + j * 0.529, 0, 0, 0.384, 0.024, 'x', drum, journal)
+        }
       }
-      rod(coal, a, 0, 0, 0.334, 1.14, 'x', drum)
-      for (let j = -4; j <= 4; j++) rod(steel, a + j * 0.115, 0, 0, 0.346, 0.092, 'x', drum)
-      b(yellow, a, 0.014, 0.339, 1.015, 0.079, 0.023, drum)
+      rod(coal, a, 0, 0, 0.326, 1.096, 'x', drum, main ? journal : cylinder)
+      if (main) {
+        // Forged socket with swaged end. The near guide roller follows the
+        // drum helix, while the far end of the line stays fixed.
+        b(ocean, a, 0.138, socketZ, 1.55, 0.111, 0.14, weight)
+        rod(steel, a, -0.015, socketZ, 0.059, 0.23, 'y', weight)
+        rod(brass, a, -0.101, socketZ, 0.066, 0.057, 'y', weight, nut)
+        rod(steel, a, 0.195, -0.481, 0.04, 1.42, 'x', weight, journal)
+        const roller = frame(a, 0.195, -0.481, guide)
+        rod(steel, 0, 0, 0, 0.109, 0.083, 'x', roller, journal)
+        for (const j of [-1, 1]) {
+          rod(brass, j * 0.056, 0, 0, 0.133, 0.026, 'x', roller)
+          b(ocean, a + j * 0.641, 0.203, -0.484, 0.083, 0.27, 0.164, weight)
+          rod(steel, a + j * 0.641, 0.334, -0.484, 0.043, 0.044, 'y', weight, nut)
+        }
+        b(yellow, 0, 0.084, -0.091, 0.063, 0.039, 0.037, roller)
+        ticks.push(() => {
+          roller.rotation.x = (-2 * (gate.position.y - sill)) / 0.131
+        })
+        for (const j of [-1, 1]) rod(steel, a + j * 0.468, 0, 0, 0.333, 0.009, 'x', drum, journal)
+      } else {
+        rod(polished, a, 0, 0, 0.347, 1.08, 'x', drum, barrel)
+        rod(steel, a, 0.207, repair ? -0.106 : 0.106, 0.056, 0.28, 'y', weight)
+        b(edge, a, 0.129, repair ? -0.106 : 0.106, 1.48, 0.137, 0.13, weight)
+      }
       if (wide) b(edge, a * 0.87, 0.15, 0.6, 1.52, 0.23, 0.15, weight)
     }
     b(rubber, 0, 0.042, 0, width, 0.082, 0.45, gate)
@@ -359,9 +607,39 @@ export function equipment(scene: T.Scene, m: any) {
       }
     }
     b(yellow, 0, height - 0.115, 0.365, width - 0.46, 0.128, 0.022, gate)
-    rod(polished, 0, 0, 0, 0.098, spacing * 2 + 2, 'x', drum)
+    rod(polished, 0, 0, 0, 0.098, spacing * 2 + 2, 'x', drum, journal)
+    if (main) {
+      // Reduction casing, bolted couplings, lubrication cap and base fasteners.
+      b(blue, 0, 0.686, -0.031, 0.893, 0.73, 0.99, weight)
+      b(teal, 0, 0.697, -0.04, 0.943, 0.069, 1.06, weight)
+      b(ocean, 0, 1.048, -0.043, 0.73, 0.063, 0.795, weight)
+      rod(brass, 0.222, 1.119, 0.099, 0.062, 0.081, 'y', weight, nut)
+      rod(steel, 0, 0.68, -0.565, 0.243, 0.119, 'z', weight, journal)
+      rod(coal, 0, 0.68, -0.633, 0.174, 0.023, 'z', weight)
+      rod(brass, 0, 0.68, -0.652, 0.119, 0.035, 'z', weight, journal)
+      for (let j = 0; j < 8; j++) {
+        const a = (tau * j) / 8
+        rod(steel, 0.204 * Math.cos(a), 0.68 + 0.204 * Math.sin(a), -0.635, 0.02, 0.025, 'z', weight, nut)
+      }
+      for (const j of [-1, 1]) {
+        b(ocean, 0.408 * j, 0.27, -0.013, 0.25, 0.128, 0.963, weight)
+        for (const r of [-1, 1]) {
+          rod(steel, j * 0.503, 0.24, r * 0.469, 0.042, 0.045, 'y', weight, nut)
+          rod(steel, j * 0.425, 0.752, r * 0.425, 0.035, 0.058, 'y', weight, nut)
+          rod(steel, j * (0.906 + 0.056 * r), 0, 0, 0.215, 0.089, 'x', drum, journal)
+        }
+        rod(coal, j * 0.906, 0, 0, 0.19, 0.027, 'x', drum, journal)
+        rod(blue, j * 0.537, 0.68, 0, 0.232, 0.19, 'x', weight, journal)
+        rod(brass, j * 0.654, 0.68, 0, 0.163, 0.064, 'x', weight, journal)
+        for (let l = 0; l < 6; l++) {
+          const a = (tau * l) / 6
+          rod(polished, j * 1.021, 0.169 * Math.sin(a), 0.169 * Math.cos(a), 0.023, 0.041, 'x', drum, nut)
+        }
+      }
+    }
     b(navy, 0, 0.113, 0, 1.34, 0.226, 1.13, weight)
-    b(edge, 0, 0.536, -0.05, 0.816, 0.78, 1.02, weight)
+    if (!main) b(edge, 0, 0.536, -0.05, 0.816, 0.78, 1.02, weight)
+    else b(edge, 0, 0.302, -0.024, 0.8, 0.19, 0.885, weight)
     axle(colour, 0, 0.676, 0.658, 0.34, 0.87, weight)
     axle(steel, 0, 0.676, 1.09, 0.346, 0.08, weight)
     axle(coal, 0, 0.676, 1.146, 0.256, 0.038, weight)
@@ -373,7 +651,7 @@ export function equipment(scene: T.Scene, m: any) {
         axle(coal, k * spacing, 1.79, 0, 0.261, 0.54, weight)
       }
     }
-    ticks.push((s) => {
+    ticks.unshift((s) => {
       const lift =
         kind === 'repair'
           ? s.repairLift
@@ -387,9 +665,15 @@ export function equipment(scene: T.Scene, m: any) {
       if (gate.position.x !== xNow || gate.position.y !== sill + lift) gateMoved = true
       if (repair) gate.position.x = weight.position.x = ropes.position.x = xNow
       gate.position.y = sill + lift
-      ropes.position.y = deck + 0.68
-      ropes.scale.y = Math.max(0.08, deck + 0.68 - gate.position.y - height - 0.22)
-      drum.rotation.x = lift / 0.34
+      drum.rotation.x = ((repair ? -1 : 1) * 2 * lift) / drumR
+      if (main) guide.position.x = (reserve + (lift * 2) / (tau * drumR)) * pitch - 0.505
+    })
+    updateLines.push(() => {
+      if (main) setMainRope(index, gate.position.y - sill, floor.position.y)
+      else {
+        ropes.position.y = deck + 0.68 + floor.position.y
+        ropes.scale.y = Math.max(0.08, ropes.position.y - gate.position.y - height - 0.34)
+      }
     })
   }
   gateX.forEach((x, i) => liftGate(x, 16.7, 8, 4.5, -1.87, 9, 'gate', i))
@@ -402,13 +686,13 @@ export function equipment(scene: T.Scene, m: any) {
       for (const side of [-1, 1]) {
         const xx = cx + side * 2.13
         for (const zz of [-19, -22]) {
-          b(steel, xx, 5.67, zz, 0.19, 1.94, 0.193)
-          b(coal, xx, 4.75, zz, 0.42, 0.1, 0.42)
+          b(steel, xx, 5.67, zz, 0.19, 1.94, 0.193, pumpFloor)
+          b(coal, xx, 4.75, zz, 0.42, 0.1, 0.42, pumpFloor)
         }
-        b(steel, xx, 6.52, -20.5, 0.185, 0.24, 4.85)
+        b(steel, xx, 6.52, -20.5, 0.185, 0.24, 4.85, pumpFloor)
       }
       for (const zz of [-19, -22]) {
-        for (const k of [-1, 1]) b(ocean, cx, 6.52, zz + 0.47 * k, 4.3, 0.233, 0.213)
+        for (const k of [-1, 1]) b(ocean, cx, 6.52, zz + 0.47 * k, 4.3, 0.233, 0.213, pumpFloor)
       }
     }
   })
@@ -418,16 +702,17 @@ export function equipment(scene: T.Scene, m: any) {
     [29.75, 12, 23.5, 64.5],
     [-33.75, 11.21, 18.9, 59.35],
   ]) {
-    b(ocean, x, y, z, len, 0.42, 0.13)
-    for (const j of [-1, 1]) b(steel, x, y + j * 0.207, z, len, 0.061, 0.51)
+    const floor = x < 0 ? gateFloor : pumpFloor
+    b(ocean, x, y, z, len, 0.42, 0.13, floor)
+    for (const j of [-1, 1]) b(steel, x, y + j * 0.207, z, len, 0.061, 0.51, floor)
   }
   // Independent end frames and saddles for the shared maintenance beam.
   for (const x of [-63, -53.65, -43.7, -33.75, -23.8, -13.85, -4.5]) {
-    b(ocean, x, 10.24, 18.05, 0.209, 2.48, 0.209)
-    b(ocean, x, 11.46, 18.58, 0.209, 0.124, 1.39)
-    b(steel, x, 9.06, 18.05, 0.39, 0.12, 0.43)
+    b(ocean, x, 10.24, 18.05, 0.209, 2.48, 0.209, gateFloor)
+    b(ocean, x, 11.46, 18.58, 0.209, 0.124, 1.39, gateFloor)
+    b(steel, x, 9.06, 18.05, 0.39, 0.12, 0.43, gateFloor)
   }
-  host = lower
+  host = auxiliaries
   // Intermediate floor: firefighting, drainage, maintenance, service water, air.
   b(steel, 29.85, 0.7, -9.7, 65, 0.18, 0.29)
   rod(blue, 29.85, 0.99, -9.7, 0.19, 65, 'x')
@@ -511,8 +796,12 @@ export function equipment(scene: T.Scene, m: any) {
   for (const k of [-1, 1]) {
     const z = 5 + 15 * k
     for (const x of [-2.8, 10, 22.94, 36.76, 49.7, 62.3]) {
-      const foot = z < 0 ? 0.5 : -3.45
+      const foot = z < 0 ? 4.7 : 3.93
       b(steel, x, (foot + 12.92) / 2, z, 0.42, 12.92 - foot, 0.43)
+      const bottom = z < 0 ? 0.5 : -3.45
+      host = z < 0 ? auxiliaries : lower
+      b(steel, x, (bottom + foot) / 2, z, 0.42, foot - bottom, 0.43)
+      host = upper
       b(ocean, x, 12.617, z, 0.75, 0.47, 0.74)
       b(ocean, x, foot + 0.15, z, 0.73, 0.3, 0.79)
     }
@@ -540,15 +829,44 @@ export function equipment(scene: T.Scene, m: any) {
     b(ochre, 0, 15.754, k * 1.56, 3.09, 0.41, 0.53, trolley)
     for (const j of [-1, 1]) {
       rod(coal, k * 1.04, 15.621, j * 1.32, 0.217, 0.168, 'x', trolley)
-      b(coal, k * 0.27, -0.5, j * 0.248, 0.036, 1, 0.036, ropeGroup)
+      rod(polished, k * 0.27, -0.5, j * 0.248, 0.019, 1, 'y', ropeGroup, ropeStem)
+      rod(steel, k * 0.27, 14.96, j * 0.352, 0.109, 0.102, 'x', trolley)
+      rod(brass, k * 0.27, 14.96, j * 0.352, 0.046, 0.294, 'x', trolley)
+      for (const l of [-1, 1]) b(ocean, k * 0.27 + l * 0.112, 15.14, j * 0.352, 0.034, 0.466, 0.134, trolley)
     }
+    // One running end is tangent to the drum. A guide roller feeds it
+    // into the hook block. The return is fastened to a separate crosshead.
+    const dy = 15.83 - 14.96
+    emit(
+      ropeStem,
+      polished,
+      transform(
+        k * 0.27,
+        14.96 + dy / 2,
+        -0.349,
+        -Math.atan2(0.202, dy),
+        0,
+        0,
+        0.019,
+        Math.hypot(dy, 0.202),
+        0.019,
+      ),
+      trolley,
+    )
+    const tail = frame(k * 0.27, 14.96 + 0.1875, 0.248, trolley)
+    rod(polished, 0, 0, 0, 0.019, 0.375, 'y', tail, ropeStem)
+    rod(steel, 0, 0.181, 0, 0.054, 0.174, 'y', tail)
+    b(coal, k * 0.27, 15.283, 0, 0.35, 0.142, 0.927, trolley)
+    rod(steel, k * 0.736, 0, 0, 0.139, 0.216, 'x', spool, journal)
+    b(ocean, k * 0.749, 15.78, 0, 0.143, 0.38, 0.416, trolley)
     rod(yellow, k * 0.598, 0, 0, 0.526, 0.093, 'x', spool)
     b(rubber, k * 0.648, 0.238, 0, 0.036, 0.43, 0.109, spool)
     rod(steel, k * 0.269, 0, 0, 0.281, 0.12, 'x', hook)
     b(yellow, k * 0.372, 0, 0, 0.097, 0.57, 0.772, hook)
     for (const j of [-1, 0, 1]) b(coal, k * 0.423, 0, 0.204 * j, 0.017, 0.513, 0.097, hook, -0.378)
   }
-  rod(steel, 0, 0, 0, 0.431, 1.196, 'x', spool)
+  b(ocean, 0, 15.315, 0, 1.78, 0.097, 0.861, trolley)
+  rod(steel, 0, 0, 0, 0.431, 1.196, 'x', spool, barrel)
   rod(blue, 0, 15.992, -0.905, 0.309, 1.62, 'x', trolley)
   b(coal, 0, -0.312, 0, 0.743, 0.15, 0.59, hook)
   rod(steel, 0, -0.519, 0, 0.105, 0.334, 'y', hook)
@@ -564,7 +882,7 @@ export function equipment(scene: T.Scene, m: any) {
     trolley.position.z = s.craneZ
     hook.position.y = 14.96 - s.hook
     ropeGroup.scale.y = s.hook
-    spool.rotation.x = (s.hook / 0.431) * 2
+    spool.rotation.x = -(s.hook / 0.431) * 2
   })
 
   host = lower
@@ -612,7 +930,11 @@ export function equipment(scene: T.Scene, m: any) {
     map.colorSpace = T.SRGBColorSpace
     map.anisotropy = 4
     const mesh = new T.Mesh(geometry, new T.MeshStandardMaterial({ map, roughness: 0.42 }))
-    base.add(mesh)
+    geometry.setDrawRange(0, gateX.length * 6)
+    gateSigns.add(mesh)
+    const motorLabels = geometry.clone()
+    motorLabels.setDrawRange(gateX.length * 6, pumpX.length * 6)
+    lower.add(new T.Mesh(motorLabels, mesh.material))
   }
 
   // Keep individual fasteners within GPU-side instanced arrays. Immutable
@@ -623,13 +945,17 @@ export function equipment(scene: T.Scene, m: any) {
   const temp = new T.Matrix4()
   for (const { host, shape, refs, live } of buckets.values()) {
     const material =
-      shape === gateFace
-        ? facePaint
-        : shape === runnerBlade || shape === rim || shape === nut
-          ? satin
-          : shape === halfLiner
-            ? steelShell
-            : steelPaint
+      shape === ropeStem
+        ? cable
+        : shape === barrel
+          ? secondary
+          : shape === gateFace
+            ? facePaint
+            : shape === journal || shape === runnerBlade || shape === rim || shape === nut
+              ? satin
+              : shape === halfLiner
+                ? steelShell
+                : steelPaint
     const mesh = new T.InstancedMesh(shape, material, refs.length)
     mesh.name = (live ? '运动件 · ' : '固定件 · ') + shape.type
     mesh.castShadow = shape !== nut
@@ -653,14 +979,40 @@ export function equipment(scene: T.Scene, m: any) {
     }
   }
   buckets.clear()
-  function update(s: Motion, dt: number) {
-    lower.visible = s.cut !== false
-    for (const tick of ticks) tick(s, dt)
+  let cut = true
+  function visibleFloors() {
+    lower.visible = auxiliaries.visible = cut || pumpFloor.position.y !== 0
+  }
+  function uploadMotion() {
+    if (gateMoved) for (const line of updateLines) line()
     kinematics.updateMatrixWorld(true)
     for (const upload of flush) upload()
     gateMoved = false
   }
-  kinematics.updateMatrixWorld(true)
-  for (const upload of flush) upload()
-  return { update, upper }
+  function update(s: Motion, dt: number) {
+    cut = s.cut !== false
+    visibleFloors()
+    for (const tick of ticks) tick(s, dt)
+    uploadMotion()
+  }
+  function splitPump(offset: number, boundary: number) {
+    const main = boundary <= 3.93 ? offset : 0
+    const motor = boundary <= -5 ? offset : 0
+    const aux = boundary <= 0.5 ? offset : 0
+    if (pumpFloor.position.y === main && lower.position.y === motor && auxiliaries.position.y === aux) return
+    upper.position.y = pumpFloor.position.y = main
+    lower.position.y = motor
+    auxiliaries.position.y = aux
+    visibleFloors()
+    gateMoved = true
+    uploadMotion()
+  }
+  function splitGate(offset: number) {
+    if (gateFloor.position.y === offset) return
+    gateSigns.position.y = gateFloor.position.y = offset
+    gateMoved = true
+    uploadMotion()
+  }
+  uploadMotion()
+  return { update, upper, splitPump, splitGate }
 }

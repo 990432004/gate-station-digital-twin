@@ -4,10 +4,16 @@ import * as T from 'three'
  * 厂房内巡检视角使用的室内陈设。按常规站房推测，避免把陈设作为实测设备数据。
  * 批量布置几何，共用标识图集，保留檐下和设备基础的接触阴影。
  */
-export function interior(scene: T.Scene, m: Record<string, T.MeshStandardMaterial>): T.Group {
+export function interior(scene: T.Scene, m: Record<string, T.MeshStandardMaterial>) {
   const hall = new T.Group()
   hall.name = '巡检 · 厂房内装'
   scene.add(hall)
+  const pump = new T.Group(),
+    gate = new T.Group()
+  const pumpRoof = new T.Group(),
+    gateRoof = new T.Group()
+  hall.add(pump, gate, pumpRoof, gateRoof)
+  let host = pump
   const pumps = [3.95, 16.15, 29.85, 43.55, 55.75]
   const piers = [-2.8, 10, 22.94, 36.76, 49.7, 62.3]
   const gates = [-58.4, -48.9, -38.5, -29, -18.6, -9.1]
@@ -25,10 +31,14 @@ export function interior(scene: T.Scene, m: Record<string, T.MeshStandardMateria
     signal = 0xf9bc35
   const white = 0xeaece7,
     enamel = 0xb9c5c7
-  type Part = { geo: T.BufferGeometry; mat: T.Material; data: T.Matrix4[]; colors: number[] }
+  type Part = {
+    geo: T.BufferGeometry
+    mat: T.Material
+    instances: Map<T.Group, { matrix: T.Matrix4; color: number }[]>
+  }
   const groups: Part[] = []
   function part(geo: T.BufferGeometry, mat: T.Material): Part {
-    const entry = { geo, mat, data: [], colors: [] }
+    const entry = { geo, mat, instances: new Map() }
     groups.push(entry)
     return entry
   }
@@ -63,8 +73,8 @@ export function interior(scene: T.Scene, m: Record<string, T.MeshStandardMateria
   ) {
     mat4.makeRotationFromEuler(euler.set(rx, ry, rz, 'YXZ'))
     mat4.scale(size.set(w, h, d))
-    p.data.push(mat4.setPosition(x, y, z).clone())
-    p.colors.push(c)
+    if (!p.instances.has(host)) p.instances.set(host, [])
+    p.instances.get(host)!.push({ matrix: mat4.setPosition(x, y, z).clone(), color: c })
   }
   function b(
     c: number,
@@ -102,64 +112,36 @@ export function interior(scene: T.Scene, m: Record<string, T.MeshStandardMateria
     obj.rotation.x = -half
     obj.position.set(x, y, z)
     obj.receiveShadow = true
-    hall.add(obj)
+    host.add(obj)
   }
 
-  // 站房内墙下部耐水踢脚，半透光夹层玻璃按日光亮度近似。
-  const glazingCanvas = document.createElement('canvas')
-  glazingCanvas.width = 256
-  glazingCanvas.height = 512
-  const tint = glazingCanvas.getContext('2d')!
-  const gradient = tint.createLinearGradient(0, 0, 0, 512)
-  gradient.addColorStop(0, '#a9bac4')
-  gradient.addColorStop(0.24, '#e1ebef')
-  gradient.addColorStop(0.68, '#b1c7d2')
-  gradient.addColorStop(0.77, '#9aaea7')
-  gradient.addColorStop(0.97, '#8196a0')
-  gradient.addColorStop(1, '#6a7a81')
-  tint.fillStyle = gradient
-  tint.fillRect(0, 0, 256, 512)
-  for (let i = 0; i < 100; i++) {
-    tint.fillStyle = 'rgba(45,67,88,.027)'
-    tint.fillRect((i * 73) % 256, 0, 3, 512)
-  }
-  const skyMap = new T.CanvasTexture(glazingCanvas)
-  skyMap.colorSpace = T.SRGBColorSpace
-  const glazing = part(cube, new T.MeshBasicMaterial({ map: skyMap }))
-  function lining(l: number, r: number, floor: number, top: number, z: number, n: number, side = false) {
-    const step = (r - l) / n
-    const height = top - floor
-    const lo = height > 9 ? 1.28 : 0.74
-    const bars = Math.ceil((height - lo) / 2.3)
+  // 幕墙与窗格由建筑模块统一绘制，内装仅补窗台和踢脚，避免复合玻璃重复着色。
+  function lining(l: number, r: number, floor: number, z: number, side = false, lo = 1.28) {
     const normal = z === 12.62 ? 1 : -Math.sign(z)
     function add(p: Part, col: number, x: number, y: number, off: number, w: number, h: number, d: number) {
       const a = z + normal * off
       if (side) draw(p, col, a, y, x, w, h, d, 0, normal * half)
       else draw(p, col, x, y, a, w, h, d)
     }
-    for (let i = 0; i < n; i++) {
-      const x = l + step * (i + 0.5)
-      const tone = [0xffffff, 0xe7ecef, 0xe9e9e9, 0xf6f9fb, 0xc8d6db][(i * 7 + Math.floor(i / 6)) % 5]
-      add(glazing, tone, x, floor + lo + (height - lo) / 2, 0.001, step, height - lo, 0.043)
-      add(panel, white, x, floor + lo / 2, 0.055, step, lo, 0.152)
-      add(block, gun, x - step / 2, floor + (height + lo) / 2, 0.039, 0.083, height - lo, 0.101)
-      if (i % 4 === 0) add(block, chrome, x - step / 2, floor + height / 2, 0.091, 0.159, height, 0.172)
-    }
-    for (let j = 0; j <= bars; j++) {
-      const y = floor + lo + (j * (height - lo)) / bars
-      add(block, gun, (l + r) / 2, y, 0.065, r - l, 0.082, 0.145)
-      if (j % 3 === 0) add(block, gray, (l + r) / 2, y, 0.127, r - l, 0.159, 0.113)
-    }
-    add(block, navy, (l + r) / 2, floor + 0.17, 0.144, r - l, 0.31, 0.125)
+    const center = (l + r) / 2
+    add(panel, white, center, floor + lo / 2, 0.055, r - l, lo, 0.152)
+    add(block, gray, center, floor + lo, 0.061, r - l, 0.095, 0.32)
+    add(block, navy, center, floor + 0.17, 0.144, r - l, 0.31, 0.125)
   }
-  lining(-2.89, 62.59, 3.93, 21.79, 23.99, 44)
-  lining(-2.89, 62.59, 4.7, 21.79, -23.27, 44)
+  for (const [z, base] of [
+    [23.99, 3.93],
+    [-23.27, 4.7],
+  ]) {
+    lining(-2.89, 26.55, base, z)
+    lining(33.15, 62.59, base, z)
+  }
   for (const x of [-2.96, 62.66]) {
-    lining(-23.3, -2.85, 4.7, 21.79, x, 14, true)
-    lining(-2.85, 24, 3.93, 21.79, x, 18, true)
+    lining(-23.3, -2.85, 4.7, x, true)
+    lining(-2.85, 24, 3.93, x, true)
   }
-  lining(-63.01, -4.4, 9, 15.2, 12.62, 36)
-  lining(-63.01, -4.4, 9, 15.2, 19.82, 36)
+  host = gate
+  lining(-63.01, -4.4, 9, 12.62, false, 0.74)
+  lining(-63.01, -4.4, 9, 19.82, false, 0.74)
   for (const x of [-63.02, -4.38]) {
     // 端墙设备间门、通风格栅
     const s = x < -50 ? 1 : -1
@@ -178,7 +160,7 @@ export function interior(scene: T.Scene, m: Record<string, T.MeshStandardMateria
   const ctx = atlas.getContext('2d')!
   const vertices: number[] = [],
     uvs: number[] = [],
-    index: number[] = []
+    indices = new Map<T.Group, number[]>()
   const rows = new Map<string, number>()
   function sign(
     text: string,
@@ -225,7 +207,8 @@ export function interior(scene: T.Scene, m: Record<string, T.MeshStandardMateria
         1 - ((row % 32) * 128 + 126 - v * 124) / 4096,
       )
     }
-    index.push(n, n + 1, n + 2, n, n + 2, n + 3)
+    if (!indices.has(host)) indices.set(host, [])
+    indices.get(host)!.push(n, n + 1, n + 2, n, n + 2, n + 3)
   }
 
   // 落地式机旁柜。门锁、百叶、绝缘底座和指示灯均为独立实例。
@@ -275,9 +258,12 @@ export function interior(scene: T.Scene, m: Record<string, T.MeshStandardMateria
     sign('当 心 触 电', x, y + 0.733, at(0.427), 0.31, 0.084, s, false, 1)
   }
 
+  host = pump
   wash(29.85, 3.936, 9.45, 65.66, 24.55, 0x9caeac)
   wash(29.85, 4.706, -9.9, 65.66, 14.1, 0xa4b5b4)
+  host = gate
   wash(-33.75, 9.005, 14.35, 58.48, 3.67, 0x9db5b2)
+  host = pump
   for (const z of [1.44, 17.36, -6.74, -14.88]) {
     const y = z < 0 ? 4.715 : 3.944
     b(signal, 29.85, y, z, 65.56, 0.009, 0.093)
@@ -377,10 +363,12 @@ export function interior(scene: T.Scene, m: Record<string, T.MeshStandardMateria
       b(navy, x, y + 0.445, z, 1.02, 0.89, 1.14)
       for (const h of [0.21, 0.53, 0.85]) b(signal, x, y + h, z, 1.037, 0.091, 1.156)
     }
+    host = pumpRoof
     // 吊车净空以上的桁架
     for (let j = 0; j < 22; j++) {
       b(gray, x, 20.975, -22.06 + 2.1 * j, 0.123, 0.157, 2.43, (-1) ** j * 0.531)
     }
+    host = pump
   }
   for (const [z, y, c] of [
     [20.85, 12.32, blue],
@@ -416,6 +404,7 @@ export function interior(scene: T.Scene, m: Record<string, T.MeshStandardMateria
       for (const dz of [-0.109, 0.109]) draw(light, 0xfff9dc, x, y - 0.122, z + dz, 2.127, 0.04, 0.118)
     }
   }
+  host = pumpRoof
   for (const z of [-19, -9, 1, 10, 19]) {
     lights(
       pumps.flatMap((x) => [x - 3.11, x + 3.11]),
@@ -427,15 +416,19 @@ export function interior(scene: T.Scene, m: Record<string, T.MeshStandardMateria
     )
     b(white, 29.85, 21.78, z, 65.5, 0.09, 1.28)
   }
+  host = gateRoof
   lights(gates, 14.81, 13.18, 14.866, -63, -4.33)
   b(gray, -33.75, 15.042, 14.81, 58.73, 0.31, 0.44)
+  host = gate
   for (const x of gatePiers) cabinet(x, 9.007, 12.915, 1, '启闭机控制柜', true)
   b(signal, -33.75, 9.015, 15.45, 58.74, 0.013, 0.082)
   b(signal, -33.75, 9.015, 13.35, 58.74, 0.013, 0.082)
   for (const [i, x] of gates.entries()) {
+    host = gateRoof
     b(gray, x, 12.56, 17.27, 3.31, 0.847, 0.117)
     for (const a of [-1, 1]) pipe(gray, x + a * 1.45, 14.012, 17.27, 0.024, 2.73)
     sign('0' + (i + 1) + '   工作闸门', x, 12.56, 17.2, 3.19, 0.764, -1)
+    host = gate
     sign('0' + (i + 1) + '   工作闸门', x, 9.034, 15.033, 1.94, 0.31, -1, true)
     for (const dx of [-4.42, 4.42]) {
       b(signal, x + dx, 9.018, 16.584, 0.07, 0.021, 2.23)
@@ -443,26 +436,39 @@ export function interior(scene: T.Scene, m: Record<string, T.MeshStandardMateria
     }
   }
 
-  // 标牌在正反方向均有独立 UV，避免汉字镜像。汇总为单次绘制。
+  // 标牌在正反方向均有独立 UV，避免汉字镜像。按可独立移动的楼层合批。
   const map = new T.CanvasTexture(atlas)
   map.colorSpace = T.SRGBColorSpace
   map.anisotropy = 8
-  const geo = new T.BufferGeometry()
-  geo.setAttribute('position', new T.Float32BufferAttribute(vertices, 3))
-  geo.setAttribute('uv', new T.Float32BufferAttribute(uvs, 2))
-  geo.setIndex(index)
-  geo.computeVertexNormals()
-  hall.add(new T.Mesh(geo, new T.MeshBasicMaterial({ map })))
-  for (const g of groups) {
-    if (g.data.length === 0) continue
-    const mesh = new T.InstancedMesh(g.geo, g.mat, g.data.length)
-    g.data.forEach((matrix, i) => {
-      mesh.setMatrixAt(i, matrix)
-      mesh.setColorAt(i, new T.Color(g.colors[i]))
-    })
-    mesh.receiveShadow = g !== light
-    mesh.castShadow = g !== light && g !== glazing
-    hall.add(mesh)
+  const positions = new T.Float32BufferAttribute(vertices, 3)
+  const coords = new T.Float32BufferAttribute(uvs, 2)
+  const paint = new T.MeshBasicMaterial({ map })
+  for (const [parent, index] of indices) {
+    const geo = new T.BufferGeometry()
+    geo.setAttribute('position', positions)
+    geo.setAttribute('uv', coords)
+    geo.setIndex(index)
+    parent.add(new T.Mesh(geo, paint))
   }
-  return hall
+  for (const g of groups) {
+    for (const [parent, items] of g.instances) {
+      const mesh = new T.InstancedMesh(g.geo, g.mat, items.length)
+      items.forEach(({ matrix, color }, i) => {
+        mesh.setMatrixAt(i, matrix)
+        mesh.setColorAt(i, new T.Color(color))
+      })
+      mesh.receiveShadow = mesh.castShadow = g !== light
+      parent.add(mesh)
+    }
+  }
+  return Object.assign(hall, {
+    splitPump(offset: number, roofOnly: boolean) {
+      pump.position.y = roofOnly ? 0 : offset
+      pumpRoof.position.y = offset
+    },
+    splitGate(offset: number, roofOnly: boolean) {
+      gate.position.y = roofOnly ? 0 : offset
+      gateRoof.position.y = offset
+    },
+  })
 }

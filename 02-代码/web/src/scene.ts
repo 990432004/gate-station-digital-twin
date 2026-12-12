@@ -1,3 +1,5 @@
+import { buildings, floorLift, type Building } from './floors'
+import { nearPlane } from './depth'
 import { walker, type Walk } from './patrol'
 import { interior } from './interior'
 import { gallery } from './gallery'
@@ -43,6 +45,10 @@ export const views = {
     [57, 46, -26],
     [28, -1, 1],
   ],
+  discharge: [
+    [45, 23, -118],
+    [30, 4, -31],
+  ],
   outlet: [
     [48, 22, -39],
     [31, 1, -20],
@@ -58,6 +64,10 @@ export const views = {
   service: [
     [29, 39, 67],
     [1, 5, 20],
+  ],
+  drum: [
+    [-59.2, 10.24, 15.03],
+    [-60.55, 9.56, 16.56],
   ],
   sluice: [
     [-46, 18, -32],
@@ -135,18 +145,53 @@ export async function start(
   fill.visible = false
   scene.add(fill)
   const person = walker(canvas, camera, walk)
-  let hall: T.Group | undefined, basement: T.Group | undefined
+  const hall = interior(scene, m)
+  let splitView: Building | undefined
+  const lift = floorLift((id, floor, gap) => {
+    const boundary = buildings[id].floors[floor].boundary
+    const roof = !Number.isFinite(boundary)
+    const slab = roof ? 0 : gap
+    switch (id) {
+      case 'house':
+        building.splitPump(gap, roof)
+        hall.splitPump(gap, roof)
+        works.splitPump(slab, boundary)
+        machine.splitPump(slab, boundary)
+        water.exposePump(slab > 0)
+        break
+      case 'gate':
+        building.splitGate(gap, roof)
+        hall.splitGate(gap, roof)
+        machine.splitGate(slab)
+        break
+      case 'management':
+        land.splitManagement(boundary, gap)
+        break
+      case 'wan':
+        land.splitWan(gap)
+        break
+    }
+    water.invalidate()
+    renderer.shadowMap.needsUpdate = true
+  })
+  function split(id: Building, floor: number, gap: number, manual = false) {
+    if (walk.zone >= 0) return
+    if (id !== splitView) go(id, false, undefined, id)
+    if (manual) lift.scrub(id, floor, gap)
+    else lift.move(id, floor, gap)
+  }
+  let basement: T.Group | undefined
   function inspect(zone: number, station = 0) {
+    lift.clear()
+    splitView = undefined
     transition = null
     controls.enabled = zone < 0
     const underground = zone === 2
-    if (zone >= 0 && !underground) hall ??= interior(scene, m)
     if (underground) basement ??= gallery(scene, m)
-    if (hall) hall.visible = zone === 0 || zone === 1
+    hall.visible = zone === 0 || zone === 1
     if (basement) basement.visible = underground
-    outside.visible = zone < 0
+    outside.visible = !underground
     camera.fov = zone < 0 ? 40 : camera.aspect < 1 ? 86 : 72
-    camera.near = zone < 0 ? 0.14 : 0.045
     camera.updateProjectionMatrix()
     s.cut = underground
     hemi.intensity = underground ? 1.13 : 1.58
@@ -158,11 +203,13 @@ export async function start(
     if (zone < 0) go(current, true, lastFocus)
   }
   let lastFocus = 2
-  function go(id: View, immediate = false, focus?: number) {
+  function go(id: View, immediate = false, focus?: number, exploded?: Building) {
     if (walk.zone >= 0) return
+    if (!exploded) lift.clear()
+    splitView = exploded
     current = id
     lastFocus = focus ?? lastFocus
-    const [a, b] = views[id]
+    const [a, b] = exploded ? [buildings[exploded].eye, buildings[exploded].target] : views[id]
     const end = new T.Vector3(...a),
       to = new T.Vector3(...b)
     if (id === 'pump' || id === 'aux') {
@@ -170,14 +217,25 @@ export async function start(
       end.x += shift
       to.x += shift
     }
-    const factor = Math.max(
-      1,
-      (id === 'home' ? 1.59 : id === 'park' ? 1.04 : id === 'pump' ? 0.85 : 1.17) / camera.aspect,
-    )
+    const factor = exploded
+      ? Math.max(
+          1,
+          (id === 'gate' ? 1.28 : 1.1) / Math.max(0.28, camera.aspect - (camera.aspect > 1.05 ? 0.37 : 0)),
+        )
+      : Math.max(
+          1,
+          (id === 'home' ? 1.59 : id === 'park' ? 1.04 : id === 'pump' ? 0.85 : 1.17) / camera.aspect,
+        )
     end.sub(to).multiplyScalar(factor).add(to)
     s.cut = sections.includes(id)
     machine.upper.visible = !s.cut || id === 'lift'
-    works.cover.visible = building.shell.visible = !s.cut
+    outside.visible = true
+    hall.visible = works.cover.visible = building.shell.visible = !s.cut
+    fill.visible = id === 'drum'
+    if (fill.visible) {
+      fill.intensity = 24
+      fill.position.set(-59, 12.6, 14)
+    }
     renderer.shadowMap.needsUpdate = true
     hemi.intensity = s.cut ? 2.22 : 1.29
     if (immediate) {
@@ -213,7 +271,7 @@ export async function start(
   const observer = new ResizeObserver(() => {
     resize()
     if (Math.abs(Math.log(camera.aspect / ratio)) > 0.35) {
-      go(current, true, lastFocus)
+      go(current, true, lastFocus, splitView)
       ratio = camera.aspect
     }
   })
@@ -251,16 +309,26 @@ export async function start(
   let last = performance.now(),
     lastOffset = ''
   // Centre the inspected part in the area left unobstructed by controls.
-  function viewport() {
+  function viewport(gap: number) {
     const drawer = document.querySelector<HTMLElement>('main.editing:not(.clean) aside')
     const w = canvas.clientWidth,
       h = canvas.clientHeight
     const mobile = w <= 730 && h > 620
     const x = drawer && !mobile ? Math.min(drawer.offsetWidth / 2, w * 0.2) : 0
-    const y = drawer && mobile ? drawer.offsetHeight * 0.41 : 0
-    const key = [w, h, x, y].join('/')
+    // Fit the full upper assembly and leave room for all six sluice bays
+    // when the controls cover part of the canvas.
+    const spec = splitView && buildings[splitView]
+    const extra = spec ? Math.max(0, (gap - spec.height) / (spec.max - spec.height)) : 0
+    const y = (drawer && mobile ? drawer.offsetHeight * 0.41 : 0) - extra * h * 0.055
+    const available = (w - 2 * x) / h
+    const zoom =
+      !spec && current === 'gate' && walk.zone < 0
+        ? Math.min(1, (available * Math.max(1, 1.17 / camera.aspect)) / 1.58)
+        : 1 / (1 + extra * 0.26)
+    const key = [w, h, x, y, zoom].join('/')
     if (key === lastOffset) return
     lastOffset = key
+    camera.zoom = zoom
     camera.setViewOffset(w, h, x, y, w, h)
   }
   function render() {
@@ -268,7 +336,8 @@ export async function start(
       elapsed = Math.min(0.35, (now - last) / 1000),
       dt = paused() ? 0 : elapsed
     last = now
-    viewport()
+    const gap = lift.sample(now)
+    viewport(gap)
     if (transition) {
       const { from, center, end, to, t } = transition
       const a = Math.min(1, (now - t) / 980),
@@ -284,15 +353,21 @@ export async function start(
     } else controls.update()
     if (!s.cut && camera.position.y < Math.max(s.level, s.tail) + 1)
       camera.position.y = Math.max(s.level, s.tail) + 1
-    ;(scene.fog as T.Fog).near = Math.max(18, controls.getDistance() * 0.74)
-    ;(scene.fog as T.Fog).far = controls.getDistance() + 485
+    const distance = controls.getDistance()
+    const near = nearPlane(camera.position.y - gap, camera.position.x, distance, walk.zone >= 0)
+    if (camera.near !== near) {
+      camera.near = near
+      camera.updateProjectionMatrix()
+    }
+    const fog = scene.fog as T.Fog
+    fog.near = Math.max(18, distance * 0.74)
+    fog.far = distance + 485
     camera.updateMatrixWorld()
     if (dt) advance(s, target, dt)
     machine.update(s, dt)
     land.update(s)
     works.update(s, dt)
     water.update(s, dt)
-    if (walk.zone >= 0) water.water.visible = false
     renderer.render(scene, camera)
     if (walk.zone < 0) project()
   }
@@ -300,6 +375,7 @@ export async function start(
   renderer.setAnimationLoop(render)
   return {
     zoom,
+    split,
     go,
     inspect,
     person,

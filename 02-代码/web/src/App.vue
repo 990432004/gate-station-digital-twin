@@ -6,6 +6,8 @@ import {
   Factory,
   Waves,
   Layers3,
+  Layers,
+  ChevronsUp,
   Maximize,
   Minimize,
   RotateCcw,
@@ -26,9 +28,11 @@ import {
 import { start, locations, type View } from './scene'
 import { initial, flow, preset, type State, tabs, settings, value, set } from './model'
 import { patrolState } from './patrol'
+import { buildings, type Building } from './floors'
 import Inspection from './Inspection.vue'
 const walk = reactive(patrolState())
 function inspect(zone: number, station = 0) {
+  splitOpen.value = false
   panel.value = false
   viewer?.inspect(zone, station)
 }
@@ -64,18 +68,20 @@ const names: Record<View, string> = {
   channel: '地下机组',
   pump: '竖井贯流泵',
   outlet: '出水快速门',
+  discharge: '泵站出水口',
   aux: '辅机设备',
   lift: '桥式起重机',
   service: '检修闸门',
+  drum: '卷筒钢丝绳',
   sluice: '工作闸门',
   wan: '万弓塘河新闸',
   lan: '岚山排水闸',
 }
-const cam: View[] = ['home', 'pump', 'sluice', 'rack', 'outlet', 'aux', 'lift', 'service', 'wan']
+const cam: View[] = ['home', 'pump', 'gate', 'rack', 'outlet', 'aux', 'lift', 'service', 'wan']
 const info = [
   '水位按报告高程显示，两侧可独立调整。',
-  '泵速为演示值，流量受出水门开度影响。',
-  '六孔平面直升门，单孔净宽 8 m。',
+  '泵速为演示值，进出水门开度影响估算流量。',
+  '单孔净宽 8 m。上游高于下游时，抬门后出现泄流。',
   '每组驱动两套链耙，输送带随最高转速运行。',
   '每台泵设两孔，每孔设工作门和事故门。',
   '按额定运行比例模拟转动及仪表变化。',
@@ -84,7 +90,29 @@ const info = [
   '万弓塘河采用直升门，岚山采用翻板门。',
 ]
 let viewer: Awaited<ReturnType<typeof start>> | undefined
+const splitOpen = ref(false)
+const selected = ref<Building>('house')
+const level = ref(0)
+const gap = ref<number>(buildings.house.height)
+const spec = computed(() => buildings[selected.value])
+const canSplit = computed(() => active.value in buildings)
+function openSplit(id: Building = canSplit.value ? (active.value as Building) : 'house') {
+  panel.value = false
+  splitOpen.value = true
+  active.value = selected.value = id
+  level.value = id === 'management' ? 2 : id === 'wan' ? 0 : 1
+  changeHeight(spec.value.height)
+}
+function changeHeight(height: number, manual = false) {
+  gap.value = height
+  viewer?.split(selected.value, level.value, height, manual)
+}
+function chooseFloor(index: number) {
+  level.value = index
+  changeHeight(gap.value || spec.value.height)
+}
 function go(v: View) {
+  splitOpen.value = false
   active.value = v
   viewer?.go(v, false, focus.value)
 }
@@ -95,12 +123,16 @@ function openTab(i: number, move = true) {
   if (move) go(cam[i])
 }
 function panelToggle() {
+  if (splitOpen.value) go(active.value)
   if (panel.value) panel.value = false
   else {
     const id = active.value
     openTab(
-      ({ house: 1, gate: 2, channel: 1, lan: 8 } as Partial<Record<View, number>>)[id] ??
-        Math.max(0, cam.indexOf(id)),
+      (
+        { house: 1, gate: 2, sluice: 2, drum: 2, discharge: 4, channel: 1, lan: 8 } as Partial<
+          Record<View, number>
+        >
+      )[id] ?? Math.max(0, cam.indexOf(id)),
       false,
     )
   }
@@ -113,8 +145,24 @@ function chooseUnit(i: number) {
   focus.value = i
   go(tab.value === 5 ? 'aux' : 'pump')
 }
+function showHoist() {
+  openTab(2, false)
+  go('sluice')
+}
+function focusPump(i: number) {
+  focus.value = i
+  go('pump')
+}
+function adjust(row: Parameters<typeof set>[0], event: Event) {
+  set(row, target, Number((event.target as HTMLInputElement).value))
+  paused.value = false
+}
 function reset(i: number) {
   preset(target, i)
+  if (i === 1) {
+    openTab(4, false)
+    go('discharge')
+  } else if (i === 2) openTab(2)
   paused.value = false
 }
 function ctrlTab(i: number) {
@@ -140,7 +188,10 @@ async function toggleFull() {
 const clean = ref(false)
 function key(e: KeyboardEvent) {
   if (e.key === 'Escape') {
-    if (walk.zone >= 0 && !help.value && !clean.value) inspect(-1)
+    if (!help.value && !clean.value) {
+      if (walk.zone >= 0) inspect(-1)
+      else if (splitOpen.value) go(active.value)
+    }
     help.value = false
     panel.value = false
     clean.value = false
@@ -180,7 +231,7 @@ watch(tab, () => {
 </script>
 
 <template>
-  <main :class="{ ready, clean, editing: panel, walking: walk.zone >= 0 }">
+  <main :class="{ ready, clean, editing: panel || splitOpen, walking: walk.zone >= 0 }">
     <canvas ref="canvas" aria-label="澥浦闸站三维场景"></canvas>
     <div class="vignette"></div>
     <header>
@@ -214,7 +265,7 @@ watch(tab, () => {
         </button>
       </div>
     </header>
-    <div class="markers" v-show="labels && !panel">
+    <div class="markers" v-show="labels && !panel && !splitOpen">
       <button
         class="pin"
         v-for="l in locations"
@@ -255,7 +306,13 @@ watch(tab, () => {
         </button>
       </div>
     </div>
-    <div v-if="!panel && active !== 'home' && active !== 'park'" class="context plate">
+    <div
+      v-if="!panel && !splitOpen && (active === 'home' || active === 'park')"
+      class="context plate layer-entry"
+    >
+      <button id="layers" @click="openSplit()"><Layers />分层拆楼</button>
+    </div>
+    <div v-if="!panel && !splitOpen && active !== 'home' && active !== 'park'" class="context plate">
       <button @click="go('home')" aria-label="返回"><ArrowLeft :size="17" /></button>{{ names[active] }}
       <template v-if="state.cut">
         <button v-if="active !== 'channel'" @click="go('channel')">全部机组</button>
@@ -263,16 +320,14 @@ watch(tab, () => {
           v-for="i in 5"
           :key="i"
           :class="{ on: active === 'pump' && focus === i - 1 }"
-          @click="
-            focus = i - 1;
-            go('pump')
-          "
+          @click="focusPump(i - 1)"
         >
           {{ i }} 号
         </button>
       </template>
       <button v-else-if="active === 'house'" class="on" @click="go('channel')">查看剖视</button>
-      <button v-else-if="active === 'gate'" class="on" @click="openTab(2)">查看启闭机</button>
+      <button v-else-if="active === 'gate'" class="on" @click="showHoist">查看启闭机</button>
+      <button v-if="canSplit" class="on" @click="openSplit()"><Layers :size="15" />分层拆楼</button>
     </div>
     <footer>
       <div class="readings">
@@ -311,6 +366,56 @@ watch(tab, () => {
       @tour="viewer?.person.tour()"
       @press="(key, on) => viewer?.person.press(key, on)"
     />
+    <aside v-if="splitOpen" class="plate levels" aria-label="分层拆楼">
+      <div class="heading">
+        <Layers :size="19" />分层拆楼
+        <button aria-label="关闭拆楼" @click="go(active)"><X /></button>
+      </div>
+      <div class="scroll">
+        <div class="buildings">
+          <button
+            v-for="(site, id) in buildings"
+            :key="id"
+            :aria-pressed="id === selected"
+            :class="{ chosen: id === selected }"
+            @click="openSplit(id)"
+          >
+            {{ site.title }}
+          </button>
+        </div>
+        <div class="floor-title">查看楼层</div>
+        <div class="floor-options">
+          <button
+            v-for="(row, i) in spec.floors"
+            :key="row.name"
+            :aria-pressed="level === i"
+            :class="{ on: level === i }"
+            @click="chooseFloor(i)"
+          >
+            {{ row.name }}<small>{{ row.mark }}</small>
+          </button>
+        </div>
+        <label>
+          <span
+            >上方{{ level === 0 ? '屋盖' : '楼层' }}抬升<b>{{ gap }} <small>m</small></b></span
+          >
+          <input
+            type="range"
+            aria-label="抬升高度"
+            min="0"
+            :max="spec.max"
+            step="1"
+            :value="gap"
+            :style="{ '--pct': (gap / spec.max) * 100 + '%' }"
+            @input="changeHeight(Number(($event.target as HTMLInputElement).value), true)"
+          />
+        </label>
+      </div>
+      <div class="scenarios">
+        <button @click="changeHeight(0)"><RotateCcw />复位</button>
+        <button class="expand" @click="changeHeight(spec.height)"><ChevronsUp />整体抬升</button>
+      </div>
+    </aside>
     <aside class="plate" v-if="panel">
       <div class="heading">
         <SlidersHorizontal :size="19" />运行参数<span>模拟</span
@@ -330,6 +435,9 @@ watch(tab, () => {
         <p>{{ info[tab] }}</p>
         <div class="locate">
           <button @click="go(cam[tab])"><LocateFixed :size="15" />定位{{ names[cam[tab]] }}</button>
+          <button v-if="tab === 4" @click="go('discharge')">观察出水</button>
+          <button v-if="tab === 2" @click="go('sluice')">闸门剖视</button>
+          <button v-if="tab === 2" @click="go('drum')">卷筒近景</button>
           <button v-if="tab === 8" @click="go('lan')">定位岚山闸</button>
           <button
             v-if="[1, 5].includes(tab)"
@@ -362,10 +470,7 @@ watch(tab, () => {
               :step="row.step"
               :value="value(row, target)"
               :style="{ '--pct': ((value(row, target) - row.min) / (row.max - row.min)) * 100 + '%' }"
-              @input="
-                set(row, target, Number(($event.target as HTMLInputElement).value));
-                paused = false
-              "
+              @input="adjust(row, $event)"
             />
           </label>
         </template>
@@ -383,6 +488,7 @@ watch(tab, () => {
           场景操作<button @click="help = false" aria-label="关闭"><X /></button>
         </div>
         <p>拖动旋转，滚轮缩放，右键拖动平移。触屏可单指旋转、双指缩放或平移。点选场景标注可飞往对应建筑。</p>
+        <p>点击「分层拆楼」，选择楼体和要查看的楼层。拖动滑块可整体抬升上方楼层与屋盖，点击「复位」收拢。</p>
         <p>
           打开「运行参数」切换工况或单独调节设备。点击「机组剖视」后选择机号，可观察叶轮转动。按 H
           可隐藏界面，Esc 返回。

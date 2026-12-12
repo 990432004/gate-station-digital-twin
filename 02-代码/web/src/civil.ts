@@ -227,7 +227,7 @@ export function civil(scene: THREE.Scene, m: Record<string, THREE.MeshStandardMa
       base.box(concrete, x + dx, 4.185, 15.64, w, 1.03, 7.68)
     }
     for (const dx of [-4.75, 4.75]) {
-      cap.box(concrete, x + dx, 3.665, 17.5, 8, 2.07, 0.5)
+      cap.box(concrete, x + dx, 3.665, 17.5, 7.92, 2.07, 0.5)
       cap.box(coal, x + dx, 2.69, 17.24, 8, 0.125, 0.06)
       for (const side of [-1, 1])
         for (const groove of [14.2, 16.7, 18.9]) {
@@ -252,6 +252,54 @@ export function civil(scene: THREE.Scene, m: Record<string, THREE.MeshStandardMa
   base.box(concrete, -33.75, -2.98, -3.2, 59.7, 1.2, 30)
   for (let j = 0; j < 12; j++) base.box(concrete, -61.25 + j * 5, -1.96, -16.3, 1.8, 0.85, 1.8)
 
+  // 楼层与剖切分开管理。每层的承重件、可拆盖板使用相同的绝对标高偏移，
+  // 在一次动画内切换边界时不会对嵌套对象重复累加位移。
+  const pumpLayers: { elevation: number; batch: Batch }[] = []
+  function layer(name: string, elevation: number, parent = foundation) {
+    const group = new THREE.Group()
+    group.name = name
+    parent.add(group)
+    const batch = new Batch(group)
+    pumpLayers.push({ elevation, batch })
+    return batch
+  }
+  const gallery = layer('泵房 · 底层检修廊道', -8.3)
+  gallery.parent.visible = false
+  const deck = layer('泵房 · 起重支座及出水工作平台', 3.93)
+  const lid = layer('泵房 · 机组段及出水段楼板', 3.93, cover)
+  const service = layer('泵房 · 中间层及梯段', 0.5)
+  const motor = layer('泵房 · 电机安装层及导墙', -5)
+  const midWalls = layer('泵房 · 中间层分隔墙', 0.5, cover)
+  const lowerWalls = layer('泵房 · 电机层分隔墙', -5, cover)
+  const midSides = layer('泵房 · 中间层边墙', 0.5)
+  const lowerSides = layer('泵房 · 电机层边墙', -5)
+
+  // 地下围护保留在原位，只绘制朝向基坑的内壁，避免剖切后看穿到天空。
+  const retention = new THREE.Group()
+  retention.visible = false
+  foundation.add(retention)
+  for (const side of [-1, 1]) {
+    const lining = new THREE.PlaneGeometry(38.8, 11.9)
+    const uv = lining.attributes.uv
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 38.8, uv.getY(i) * 11.9)
+    const wall = new THREE.Mesh(lining, concrete)
+    wall.rotation.y = (-side * Math.PI) / 2
+    wall.position.set(29.85 + side * 33.76, -2.35, 2.4)
+    wall.receiveShadow = true
+    retention.add(wall)
+  }
+  // 拆楼时露出分隔墙后的设备。首层与上部建筑、起重支架整体起升。
+  function splitPump(offset: number, boundary: number) {
+    for (const { elevation, batch } of pumpLayers) {
+      batch.parent.position.y = elevation >= boundary ? offset : 0
+    }
+    const closed = offset === 0
+    retention.visible = !closed
+    gallery.parent.visible = boundary <= -5 && offset > 0.01
+    midWalls.parent.visible = midSides.parent.visible = closed || boundary <= 0.5
+    lowerWalls.parent.visible = lowerSides.parent.visible = closed || boundary <= -5
+  }
+
   // Pump bays. Open cutaway exposes the five throats and the split discharge channels.
   const pumps = [3.95, 16.15, 29.85, 43.55, 55.75]
   const dividers = [
@@ -266,31 +314,44 @@ export function civil(scene: THREE.Scene, m: Record<string, THREE.MeshStandardMa
   base.box(concrete, 29.85, -6.9, 58.4, 67.5, 0.9, 65)
   base.box(concrete, 29.85, -6.75, -49.9, 67.5, 0.9, 48)
   for (const [x, w] of dividers) {
-    base.box(concrete, x, -5.875, 0, w, 4.85, 51.8)
-    base.box(concrete, x, 0.49, 23.85, w, 6.88, 4.1)
-    base.box(concrete, x, -3.2, 23.85, w, 0.5, 4.1)
-    base.box(concrete, x, 0.325, -21.45, w, 7.55, 8.9)
-    for (const z of [-19, -22]) base.box(concrete, x, 4.4, z, w, 0.6, 1.09)
-    if (w !== 2.5) cap.box(concrete, x, 0.21, 2.4, w, 7.32, 38.8)
-    if (w === 2.5) base.box(concrete, x, 0.215, 2.4, w, 7.33, 38.8)
-    else {
-      base.box(concrete, x, -1.48, -8, w, 3.96, 6)
-      for (const s of [-1, 1]) base.box(yellow, x + s * (w / 2 - 0.12), -3.44, 4.7, 0.075, 0.02, 31)
+    // 工作门下部导轨与基础固定。将两端的闸墩和中央机组段分开，
+    // 机组层抬升时不会带走相邻的进水、出水门槽。
+    base.box(concrete, x, -7.375, 23.85, w, 1.85, 4.1)
+    base.box(concrete, x, -7.375, -21.45, w, 1.85, 8.9)
+    motor.box(concrete, x, -7.375, 2.4, w, 1.85, 38.8)
+    base.box(concrete, x, -1.61, 23.85, w, 9.68, 4.1)
+    base.box(concrete, x, -1.175, -21.45, w, 10.55, 8.9)
+    deck.box(concrete, x, 3.58, 23.85, w, 0.7, 4.1)
+    for (const z of [-19, -22]) deck.box(concrete, x, 4.4, z, w, 0.6, 1.08)
+    motor.box(concrete, x, -4.95, 2.4, w, 3, 38.8)
+    const mid = w === 2.5 ? midSides : midWalls
+    const low = w === 2.5 ? lowerSides : lowerWalls
+    // 两个工作层下的分隔墙按楼板底标高分段，避免侧面重叠。
+    mid.box(concrete, x, 1.565, 9.475, w, 3.33, 24.65)
+    mid.box(concrete, x, 1.95, -9.925, w, 4.1, 14.15)
+    low.box(concrete, x, -1.775, 2.4, w, 3.35, 38.8)
+    if (w !== 2.5) {
+      // 墩柱止于中间层板底，退入外层隔墙，剖切时保留柱身。
+      motor.box(concrete, x, -1.785, -8, w - 0.06, 3.37, 6)
+      for (const s of [-1, 1]) motor.box(yellow, x + s * (w / 2 - 0.12), -3.44, 4.7, 0.075, 0.02, 31)
     }
   }
   // Intake / outlet portal lintels, shafts and deck slabs.
   for (const x of pumps) {
-    base.box(concrete, x, -7.375, 12.95, 10.7, 1.85, 25.9)
-    base.box(concrete, x, -7.3, -12.95, 10.7, 2.0, 25.9)
+    base.box(concrete, x, -7.375, 23.85, 10.7, 1.85, 4.1)
+    base.box(concrete, x, -7.3, -21.45, 10.7, 2, 8.9)
+    motor.box(concrete, x, -7.375, 10.9, 10.7, 1.85, 21.8)
+    motor.box(concrete, x, -7.3, -8.5, 10.7, 2, 17)
     base.box(concrete, x, -1.1, -21.45, 1.5, 10.4, 8.9)
-    base.box(concrete, x, -3.3, -15.6, 1.5, 6, 2.8)
-    for (const z of [-19, -22]) base.box(concrete, x, 4.4, z, 1.5, 0.6, 1.09)
-    cap.box(concrete, x, 1.74, 25.05, 10.7, 4.38, 1.7)
-    cap.box(concrete, x, 1.9, -24.95, 10.7, 4.4, 1.9)
+    motor.box(concrete, x, -3.3, -15.6, 1.5, 6, 2.8)
+    for (const z of [-19, -22]) deck.box(concrete, x, 4.4, z, 1.5, 0.6, 1.08)
+    lid.box(concrete, x, 1.74, 25.05, 10.7, 4.38, 1.7)
+    // 出水中墩两边分别封顶，不再用整块过梁穿过中墩。
+    for (const side of [-1, 1]) lid.box(concrete, x + side * 3.05, 1.9, -24.95, 4.6, 4.4, 1.9)
     for (const side of [-1, 1]) {
       const a = x + side * 3.05
       for (const z of [-19, -22])
-        for (const b of [-1, 1]) base.box(coal, a + b * 2.29, -0.8, z, 0.08, 11, 0.25)
+        for (const b of [-1, 1]) base.box(coal, a + b * 2.29, -0.8, z, 0.08, 10.96, 0.25)
     }
     for (const s of [-1, 1]) base.box(coal, x + s * 5.33, -1.26, 23.5, 0.1, 10.35, 0.33)
     for (const sign of [-1, 1]) {
@@ -298,7 +359,7 @@ export function civil(scene: THREE.Scene, m: Record<string, THREE.MeshStandardMa
       for (const dir of [-1, 1]) {
         const len = dir > 0 ? 8.2 : 14.1
         const a = Math.atan(2.82 / len)
-        base.box(
+        motor.box(
           concrete,
           x + sign * 4.15,
           -5.06,
@@ -313,14 +374,14 @@ export function civil(scene: THREE.Scene, m: Record<string, THREE.MeshStandardMa
         )
       }
     }
-    cap.box(coal, x, 3.949, 9.5, 5.44, 0.038, 5.44)
-    for (let row = -2; row <= 2; row++) cap.box(m.metal, x + row * 1.06, 3.984, 9.5, 1.04, 0.04, 5.28)
-    cap.box(coal, x, 3.948, 20.34, 1.47, 0.036, 1.47)
-    cap.box(m.metal, x, 3.973, 20.34, 1.37, 0.025, 1.37)
+    lid.box(coal, x, 3.949, 9.5, 5.44, 0.038, 5.44)
+    for (let row = -2; row <= 2; row++) lid.box(m.metal, x + row * 1.06, 3.984, 9.5, 1.04, 0.04, 5.28)
+    lid.box(coal, x, 3.948, 20.34, 1.47, 0.036, 1.47)
+    lid.box(m.metal, x, 3.973, 20.34, 1.37, 0.025, 1.37)
   }
   for (const x of [-2.5, 62]) {
-    base.box(concrete, x, 7.965, 23.5, 0.63, 8.07, 0.68)
-    base.box(steel, x, 11.89, 23.5, 1.38, 0.22, 1.22)
+    deck.box(concrete, x, 7.855, 23.5, 0.63, 7.85, 0.68)
+    deck.box(steel, x, 11.89, 23.5, 1.38, 0.22, 1.22)
   }
   // Independent working strips keep both rows of hoists supported in cutaway.
   for (const [z, d] of [
@@ -328,37 +389,68 @@ export function civil(scene: THREE.Scene, m: Record<string, THREE.MeshStandardMa
     [-20.5, 1.9],
     [-23.275, 1.45],
   ]) {
-    base.box(concrete, 29.85, 4.4, z, 67.5, 0.6, d)
+    deck.box(concrete, 29.85, 4.4, z, 67.5, 0.6, d)
   }
   {
     const x = 29.85,
       d = 67.5
-    cap.box(concrete, x, 3.58, 9.475, d, 0.7, 24.65)
-    cap.box(concrete, x, 4.35, -9.925, d, 0.7, 14.15)
-    cap.box(concrete, x, 4.4, -24.95, d, 0.6, 1.9)
-    base.box(concrete, x, 0.2, -8, d - 5, 0.6, 6)
-    railing(base, x, 0.5, -10.88, d - 5.3, 'x', yellow)
-    railing(cap, x, 4.7, -25.72, d - 0.22)
-    railing(cap, x, 3.93, 25.72, d - 0.22)
+    lid.box(concrete, x, 3.58, 9.475, d, 0.7, 24.65)
+    lid.box(concrete, x, 4.35, -9.925, d, 0.7, 14.15)
+    lid.box(concrete, x, 4.4, -24.95, d, 0.6, 1.9)
+    service.box(concrete, x, 0.2, -8, d - 5, 0.6, 6)
+    railing(service, x, 0.5, -10.88, d - 5.3, 'x', yellow)
+    railing(lid, x, 4.7, -25.72, d - 0.22)
+    railing(lid, x, 3.93, 25.72, d - 0.22)
   }
-  for (const x of [2, 29, 55]) rescue(cap, x, 3.93, 25.83)
+  for (const x of [2, 29, 55]) rescue(lid, x, 3.93, 25.83)
 
-  cap.box(concrete, 29.85, 3.58, 22.36, 67.5, 0.7, 1.12)
+  // 进水平台分孔布板，中墩自身顶面已经达到 3.93 m。
+  for (const x of pumps) lid.box(concrete, x, 3.58, 22.36, 10.7, 0.7, 1.12)
   // Maintenance stairs from the intermediate gallery to the divider walkways.
   for (const x of [10.05, 23, 36.7, 49.65]) {
     for (let j = 0; j < 22; j++) {
       const y = 0.5 - ((j + 1) * 3.95) / 22,
         z = -4.86 + j * 0.28
-      base.box(steel, x, y - 0.035, z, 1.24, 0.07, 0.28)
-      base.box(yellow, x, y - 0.032, z + 0.14, 1.24, 0.062, 0.026)
+      service.box(steel, x, y - 0.035 + (j === 21 ? 0.014 : 0), z, 1.24, 0.07, 0.28)
+      service.box(yellow, x, y - 0.032, z + 0.14, 1.24, 0.062, 0.026)
       if (j % 4 === 0)
-        for (const sign of [-1, 1]) base.box(yellow, x + sign * 0.62, y + 0.48, z, 0.04, 1.01, 0.04)
+        for (const sign of [-1, 1]) service.box(yellow, x + sign * 0.62, y + 0.48, z, 0.04, 1.01, 0.04)
     }
     for (const sign of [-1, 1]) {
-      base.box(coal, x + sign * 0.62, -1.66, -1.92, 0.083, 0.21, 7.33, 0.57)
-      base.box(yellow, x + sign * 0.62, -0.58, -1.92, 0.053, 0.058, 7.33, 0.57)
+      service.box(coal, x + sign * 0.62, -1.66, -1.92, 0.083, 0.21, 7.33, 0.57)
+      service.box(yellow, x + sign * 0.62, -0.58, -1.92, 0.053, 0.058, 7.33, 0.57)
     }
   }
+  // 最低层检修廊道的标高取自验收报告。管架、集水沟和检修口布置为推定，
+  // 只在抬起流道板时呈现，不与正常视图中的封闭楼板叠绘。
+  for (const sign of [-1, 1]) {
+    const z = 2.4 + sign * 3.2
+    gallery.box(yellow, 29.85, -8.29, z, 65, 0.018, 0.09)
+    gallery.box(coal, 29.85, -8.284, z + sign * 0.35, 65, 0.03, 0.41)
+    for (let i = 0; i < 161; i++)
+      gallery.box(steel, -2.15 + i * 0.4, -8.26, z + sign * 0.35, 0.046, 0.037, 0.4)
+    for (const [d, r, c] of [
+      [0, 0.25, teal],
+      [0.92, 0.17, steel],
+      [1.6, 0.12, orange],
+    ]) {
+      const axis = z + sign * (1.4 + d)
+      gallery.rod(c, 29.85, -7.52, axis, r, 64.8, 'x')
+      for (let i = 0; i <= 16; i++) gallery.rod(coal, -2.35 + i * 4.025, -7.52, axis, r + 0.047, 0.11, 'x')
+    }
+    for (let i = 0; i <= 16; i++) {
+      const x = -2.35 + i * 4.025
+      gallery.box(concrete, x, -8.065, z + sign * 2.2, 0.29, 0.47, 2.42)
+      gallery.box(steel, x, -7.795, z + sign * 2.2, 0.32, 0.07, 2.45)
+    }
+    for (const x of pumps) {
+      gallery.box(coal, x, -8.28, z - sign * 1.16, 1.86, 0.04, 1.73)
+      for (let j = -2; j <= 2; j++)
+        gallery.box(m.metal, x + j * 0.35, -8.24, z - sign * 1.16, 0.33, 0.04, 1.64)
+    }
+  }
+  for (const { batch } of pumpLayers) batch.flush()
+
   // Flow splitter with the narrow catwalk visible on the aerial photograph.
   pier(-3.9, 1.18, 25.9, 56, -6.45, 3.82)
   pier(-3.9, 1.15, 56.6, 77, -6.45, 2.23)
@@ -482,7 +574,7 @@ export function civil(scene: THREE.Scene, m: Record<string, THREE.MeshStandardMa
       for (let k = -4; k <= 4; k++) base.box(steel, cx + k * 0.49, 6.09, 52.58, 0.05, 0.033, 1.38, -0.09)
     }
     base.box(cream, x, 4.7, 52.1, 0.52, 1.72, 0.38)
-    base.box(teal, x, 5.54, 52.64, 0.52, 0.67, 0.73)
+    base.box(teal, x, 5.54, 52.64, 0.54, 0.67, 0.73)
     base.rod(teal, x, 5.55, 51.88, 0.241, 0.84, 'z')
     for (let j = 0; j < 7; j++) base.rod(steel, x, 5.55, 51.62 + j * 0.082, 0.251, 0.023, 'z')
     base.box(steel, x, 4.47, 49.86, 0.93, 1.28, 0.52)
@@ -551,5 +643,5 @@ export function civil(scene: THREE.Scene, m: Record<string, THREE.MeshStandardMa
     }
   }
   update({}, 0)
-  return { cover, update }
+  return { cover, update, splitPump }
 }
