@@ -1,12 +1,11 @@
 import { settings, discharge, flow, type Params } from './model.ts'
-import type { Building } from './floors'
+import type { Cut } from './floors'
 import type { View } from './scene'
 import type { Point } from './navigation'
 
 type XYZ = [number, number, number]
 type Pairs = [string, string][]
 type Row = (typeof settings)[number][number]
-type Cut = { building: Building; floor: number; height: number }
 type Position = (s: Params) => XYZ
 type Mode =
   | 'outside'

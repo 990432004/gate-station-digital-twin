@@ -1,5 +1,5 @@
 import { reactive } from 'vue'
-import type { Building } from './floors'
+import type { Building, Cut } from './floors'
 import type { View, start } from './scene'
 import type { Walk } from './patrol'
 
@@ -75,7 +75,6 @@ const defaultTabs: Record<View, number> = {
 }
 
 type Viewer = Pick<Awaited<ReturnType<typeof start>>, 'go' | 'split' | 'inspect' | 'sideView' | 'recenter'>
-type Cut = { building: Building; floor: number; height: number }
 
 export function navigation(viewer: () => Viewer | undefined, walk: Walk) {
   let settingsView: View | undefined

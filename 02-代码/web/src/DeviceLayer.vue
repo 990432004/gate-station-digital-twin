@@ -2,10 +2,49 @@
 import { computed, onBeforeUnmount, onMounted } from 'vue'
 import { Vector3, type PerspectiveCamera } from 'three'
 import type { State } from './model'
+import type { Cut } from './floors'
 import type { Navigation } from './navigation'
 import type { Walk } from './patrol'
 import { assets, assetPosition, assetVisible, type Asset } from './assets'
-import { Crosshair } from 'lucide-vue-next'
+import { labelLayout, labelHeight, labelStem, type Box } from './labels'
+import {
+  ArrowUpFromLine,
+  Cog,
+  Dam,
+  Droplets,
+  Fan,
+  Fence,
+  Gauge,
+  Monitor,
+  Waves,
+  Wind,
+  Zap,
+} from 'lucide-vue-next'
+
+const icons: Record<string, typeof Cog> = {
+  主泵机组: Cog,
+  电气控制: Zap,
+  廊道设施: Gauge,
+  水闸启闭: Dam,
+  出水门: Dam,
+  检修起吊: ArrowUpFromLine,
+  辅机系统: Gauge,
+  供水管路: Droplets,
+  通风设施: Wind,
+  清污系统: Fence,
+  水位观测: Waves,
+  万弓塘河: Dam,
+  岚山排水闸: Dam,
+  办公终端: Monitor,
+}
+
+function deviceIcon(a: Asset) {
+  if (/^(pump|impeller)-/.test(a.id)) return Fan
+  if (a.id.includes('hoist')) return ArrowUpFromLine
+  if (/^(drive|drum|wan-motor|wan-drum)-/.test(a.id)) return Cog
+  if (a.id.startsWith('dial-')) return Gauge
+  return icons[a.group] ?? Cog
+}
 
 const props = defineProps<{
   state: State
@@ -20,24 +59,46 @@ const candidates = computed(() => {
   const { nav, walk, selected } = props
   if (walk.zone < 0 && !nav.point) return []
   const cut = nav.cut?.height && walk.zone < 0 ? nav.cut : null
-  return assets.filter(
-    (a) =>
-      selected === a ||
-      ((walk.zone >= 0 || a.site === nav.point) && assetVisible(a, cut, walk.zone, nav.view)),
-  )
+  // Use catalogue order for equal priorities, independent of camera distance.
+  const rank = (a: Asset) => (selected === a ? 0 : a.priority)
+  return assets
+    .filter(
+      (a) =>
+        selected === a ||
+        ((walk.zone >= 0 || a.site === nav.point) && assetVisible(a, cut, walk.zone, nav.view)),
+    )
+    .sort((a, b) => rank(a) - rank(b))
 })
-type Box = { left: number; right: number; top: number; bottom: number }
 type Hit = { asset: Asset; x: number; y: number; size: number; distance: number }
 const markers = new Map<string, HTMLElement>()
 const hits: Hit[] = []
 const p = new Vector3()
+// Measure the styled text when its size changes, without reading DOM layout every frame.
+const widths = new WeakMap<Element, number>()
+const observer = new ResizeObserver((entries) => {
+  for (const e of entries) {
+    const width = e.borderBoxSize[0]?.inlineSize
+    if (width) widths.set(e.target, width)
+  }
+})
 function link(a: Asset, el: unknown) {
+  const previous = markers.get(a.id)
+  if (previous === el) return
+  if (previous) observer.unobserve(previous.querySelector('span')!)
   if (el instanceof HTMLElement) {
-    if (el !== markers.get(a.id)) el.hidden = true
+    el.hidden = true
     markers.set(a.id, el)
+    observer.observe(el.querySelector('span')!)
   } else markers.delete(a.id)
 }
-function draw(camera: PerspectiveCamera, blockers: Box[], w: number, h: number, blocked: boolean) {
+function draw(
+  camera: PerspectiveCamera,
+  blockers: Box[],
+  w: number,
+  h: number,
+  blocked: boolean,
+  cut: Cut | null,
+) {
   hits.length = 0
   if (blocked) {
     for (const el of markers.values()) if (!el.hidden) el.hidden = true
@@ -45,7 +106,6 @@ function draw(camera: PerspectiveCamera, blockers: Box[], w: number, h: number, 
   }
   const walking = props.walk.zone >= 0
   const compact = w < 760 || h < 580
-  const cut = walking ? null : props.nav.cut
   for (const asset of candidates.value) {
     p.fromArray(assetPosition(asset, props.state, cut, props.walk.zone))
     const distance = p.distanceTo(camera.position)
@@ -59,53 +119,27 @@ function draw(camera: PerspectiveCamera, blockers: Box[], w: number, h: number, 
     hits.push({ asset, x: ((p.x + 1) * w) / 2, y: ((1 - p.y) * h) / 2, size, distance })
   }
   if (!props.enabled) return
-  const rank = (a: Hit) => (a.asset === props.selected ? -1 : a.asset.priority)
-  hits.sort((a, b) => rank(a) - rank(b) || a.distance - b.distance)
-  const boxes = blockers.slice()
-  const clear = (b: Box) =>
-    b.top > 1 &&
-    b.left > 1 &&
-    b.bottom < h - 1 &&
-    b.right < w - 1 &&
-    !boxes.some((e) => e.right > b.left && e.left < b.right && e.bottom > b.top && e.top < b.bottom)
-  let count = 0,
-    dots = 0
-  const max = props.selected ? 1 : walking ? 3 : compact ? 5 : 10
+  const labels = []
   for (const { asset, x, y, size, distance } of hits) {
     const el = markers.get(asset.id)
     if (!el) continue
     const active = asset === props.selected
-    const dot = { left: x - 12, right: x + 12, top: y - 12, bottom: y + 12 }
-    const visible = clear(dot) && (active || ((size > 4 || distance < 16) && dots < (compact ? 10 : 22)))
-    if (el.hidden === visible) el.hidden = !visible
-    if (!visible) continue
-    // Keep text clear of adjacent equipment, UI chrome and the asset's anchor.
-    const half = Math.min(99, 23 + asset.name.replace(/[\x00-\x7f]{2}/g, 'x').length * 6.8)
-    let stem = 0
-    if (count < max && (!props.selected || active) && (active || size > 7 || asset.priority === 1)) {
-      const dx = Math.max(half + 4 - x, Math.min(w - half - 4 - x, 0))
-      for (const length of compact ? [22, 54, -25] : [34, 72, -36, 110]) {
-        const edge = y - length
-        const box = {
-          left: x + dx - half,
-          right: x + dx + half,
-          top: edge - (length > 0 ? 35 : 3),
-          bottom: edge + (length > 0 ? 3 : 35),
-        }
-        const line = { left: x - 2, right: x + 2, top: Math.min(edge, y), bottom: Math.max(edge, y) }
-        if (!clear(box) || !clear(line)) continue
-        boxes.push(box, line)
-        el.style.setProperty('--shift', dx + 'px')
-        stem = length
-        count++
-        break
-      }
+    if (!active && size <= 4 && distance >= 16) {
+      if (!el.hidden) el.hidden = true
+      continue
     }
-    boxes.push(dot)
-    if (!stem) dots++
-    el.classList.toggle('dot-only', !stem)
-    el.classList.toggle('below', stem < 0)
-    if (stem) el.style.setProperty('--stem', Math.abs(stem) + 'px')
+    const showName = active || (!props.selected && (size > 7 || asset.priority === 1))
+    const width = widths.get(el.lastElementChild!) ?? 60 + asset.name.length * 13
+    labels.push({ el, x, y, width, showName })
+  }
+  const visibility = labelLayout(labels, blockers, w, h, walking ? 3 : compact ? 5 : 10, compact ? 10 : 22)
+  for (const [index, { el, x, y }] of labels.entries()) {
+    const mode = visibility[index]
+    const hidden = mode === 'hidden'
+    if (el.hidden !== hidden) el.hidden = hidden
+    if (hidden) continue
+    el.classList.toggle('dot-only', mode !== 'label')
+    el.classList.toggle('clipped', mode === 'dot')
     el.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0)'
   }
 }
@@ -148,30 +182,39 @@ onMounted(() => {
   props.canvas?.addEventListener('pointercancel', cancel, options)
   props.canvas?.addEventListener('pointerup', end, options)
 })
-onBeforeUnmount(() => controller.abort())
+onBeforeUnmount(() => {
+  controller.abort()
+  observer.disconnect()
+})
 </script>
 
 <template>
-  <div v-show="enabled" class="markers device-markers">
+  <div
+    v-show="enabled"
+    class="markers device-markers"
+    :style="{ '--stem': labelStem + 'px', '--label-height': labelHeight + 'px' }"
+  >
     <button
       v-for="a in candidates"
       :key="a.id"
       :ref="(el) => link(a, el)"
       :data-asset="a.id"
       :aria-label="'查看' + a.name + '参数'"
-      :title="a.name"
       :aria-pressed="a === selected"
       class="device-marker"
       @click="emit('pick', a)"
     >
-      <i></i><span><Crosshair />{{ a.name }}</span>
+      <i></i>
+      <span
+        ><b><component :is="deviceIcon(a)" /></b>{{ a.name }}</span
+      >
     </button>
   </div>
 </template>
 <style scoped>
 .device-marker {
-  --stem: 30px;
-  --glow: #57f2ff;
+  --glow: #77eaff;
+  --ink: #d1faff;
   position: absolute;
   left: -11px;
   top: -11px;
@@ -180,61 +223,90 @@ onBeforeUnmount(() => controller.abort())
   padding: 0;
   background: none;
   touch-action: manipulation;
-  filter: drop-shadow(0 2px 5px #0023329e);
+  filter: drop-shadow(0 2px 4px #0427329e);
 }
 .device-marker[hidden] {
   display: none;
 }
 .device-marker i {
-  display: block;
-  width: 11px;
-  height: 11px;
-  border: 2px solid #ebfeff;
-  box-shadow:
-    0 0 0 4px #007a9e6b,
-    0 0 12px var(--glow);
-  background: #06b7d5;
+  width: 10px;
+  height: 10px;
+  border: 2px solid #edffff;
+  background: #1096b1;
   border-radius: 50%;
+  box-shadow:
+    0 0 0 3px #00648294,
+    0 0 10px var(--glow);
 }
 .device-marker::before {
   content: '';
   position: absolute;
   bottom: calc(50% + 5px);
-  width: 1px;
+  width: 2px;
   height: calc(var(--stem) - 5px);
-  background: linear-gradient(#f4ffff, var(--glow));
+  background: linear-gradient(white, var(--glow));
+  box-shadow: 0 0 4px #086787bd;
   pointer-events: none;
 }
 .device-marker span {
   position: absolute;
   bottom: calc(50% + var(--stem));
   left: 50%;
-  transform: translateX(calc(-50% + var(--shift, 0px)));
-  display: inline-flex;
+  transform: translateX(-50%);
+  display: flex;
   align-items: center;
-  padding: 5px 10px;
-  gap: 6px;
-  background: linear-gradient(100deg, #12424cde, #052933da);
-  border-block: 1px solid #b8effbb8;
-  clip-path: polygon(6px 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%, 0 6px);
-  text-shadow: 0 0 4px #81e4ff70;
-  border-radius: 1px;
-  font-size: 12px;
-  white-space: nowrap;
-  color: #f3ffff;
+  width: max-content;
+  height: var(--label-height);
+  padding-right: 17px;
+  gap: 7px;
+  background: linear-gradient(108deg, #175568e8, #092f3ce6 52%, #274d59cf);
+  box-shadow:
+    inset 0 1px var(--ink),
+    inset 0 -1px #a2e9f5ce;
+  clip-path: polygon(7px 0, calc(100% - 7px) 0, 100% 50%, calc(100% - 7px) 100%, 7px 100%, 0 50%);
+  color: #f1feff;
+  font:
+    700 12px/1 'PingFang SC',
+    'Microsoft YaHei',
+    'Noto Sans CJK SC',
+    sans-serif;
+  letter-spacing: 0.055em;
+  text-shadow: 0 0 5px #7cddffa6;
+}
+.device-marker span::after {
+  content: '';
+  position: absolute;
+  right: 7px;
+  bottom: 3px;
+  width: 3px;
+  height: 7px;
+  transform: skew(-27deg);
+  background: var(--glow);
+  box-shadow: -5px 0 #aaf2ff72;
+}
+.device-marker b {
+  display: grid;
+  place-items: center;
+  position: relative;
+  width: 39px;
+  height: 100%;
+  color: var(--ink);
+  background: currentColor;
+  clip-path: polygon(7px 0, calc(100% - 7px) 0, 100% 50%, calc(100% - 7px) 100%, 7px 100%, 0 50%);
+}
+.device-marker b::before {
+  content: '';
+  position: absolute;
+  inset: 1px 2px;
+  background: linear-gradient(135deg, #144254, #427982);
+  clip-path: inherit;
 }
 .device-marker svg {
-  color: var(--glow);
-  width: 14px;
-  height: 14px;
-}
-.below::before {
-  bottom: auto;
-  top: calc(50% + 5px);
-}
-.below span {
-  bottom: auto;
-  top: calc(50% + var(--stem));
+  position: relative;
+  width: 16px;
+  height: 16px;
+  stroke-width: 2.2;
+  filter: drop-shadow(0 0 4px var(--glow));
 }
 .dot-only i {
   width: 8px;
@@ -242,25 +314,35 @@ onBeforeUnmount(() => controller.abort())
   border: 1px solid white;
   box-shadow: 0 0 0 3px #06305280;
 }
-.dot-only:not(:hover, :focus-visible, [aria-pressed='true'])::before,
-.dot-only:not(:hover, :focus-visible, [aria-pressed='true']) span {
-  display: none;
+.dot-only:is(.clipped, :not(:hover, :focus-visible))::before,
+.dot-only:is(.clipped, :not(:hover, :focus-visible)) span {
+  visibility: hidden;
 }
 .device-marker:is(:hover, :focus-visible, [aria-pressed='true']) {
   z-index: 1;
-  --glow: #81ffe0;
+  --glow: #adfbff;
+  --ink: #edffff;
 }
 .device-marker:is(:hover, :focus-visible, [aria-pressed='true']) span {
-  background: linear-gradient(110deg, #006b85f2, #024356ed);
-  border-color: #6dfff7;
+  background: linear-gradient(110deg, #1b96a8f5, #044f60f2);
   box-shadow:
-    0 0 16px #24cbe054,
-    inset 0 0 14px #36dfef3d;
+    inset 0 0 10px #8bffff8c,
+    inset 0 1px var(--ink),
+    inset 0 -1px var(--glow);
+}
+.device-marker[aria-pressed='true'] {
+  --glow: #ffce75;
+}
+.device-marker[aria-pressed='true'] i {
+  background: var(--glow);
+  box-shadow:
+    0 0 0 3px #073943aa,
+    0 0 12px var(--glow);
 }
 .device-marker[aria-pressed='true'] i::after {
   content: '';
   position: absolute;
-  inset: -3px;
+  inset: 0;
   border: 1.5px solid var(--glow);
   border-radius: 50%;
   animation: ping 2s infinite ease-out;

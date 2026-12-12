@@ -120,6 +120,7 @@ export const buildings = {
 } as const
 
 export type Building = keyof typeof buildings
+export type Cut = { building: Building; floor: number; height: number }
 
 // Collapse the previous cut before lifting another one. Sampling absolute time
 // also handles slider scrubbing, slow frames, and edits while simulation is paused.

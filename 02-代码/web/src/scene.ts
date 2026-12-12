@@ -1,4 +1,5 @@
-import { buildings, floorLift, liftedMeshes, type Building } from './floors'
+import { buildings, floorLift, liftedMeshes, type Building, type Cut } from './floors'
+import type { Box } from './labels'
 import { nearPlane } from './depth'
 import { surfaceZoom, detailNear, wheelFactor } from './zoom'
 import { walker, type Walk } from './patrol'
@@ -101,10 +102,11 @@ export async function start(
   walk: Walk,
   drawLabels?: (
     camera: T.PerspectiveCamera,
-    obstacles: { left: number; right: number; top: number; bottom: number }[],
+    obstacles: Box[],
     width: number,
     height: number,
     blocked: boolean,
+    liveCut: Cut | null,
   ) => void,
 ) {
   const scene = new T.Scene(),
@@ -165,7 +167,10 @@ export async function start(
   let cameraRole: 'preset' | 'detail' | 'side' = 'preset'
   const raised = liftedMeshes()
   let openPump = false
+  let liveCut: Cut | null = null
   const lift = floorLift((id, floor, gap) => {
+    // Labels follow the geometry through both phases of a floor change.
+    liveCut = gap > 0 ? { building: id, floor, height: gap } : null
     const boundary = buildings[id].floors[floor].boundary
     const roof = !Number.isFinite(boundary)
     const slab = roof ? 0 : gap
@@ -390,7 +395,6 @@ export async function start(
   }
 
   // DOM 尺寸只在布局变化时读取。三维画布仍然占满屏幕，不裁剪面板下的景物。
-  type Box = { left: number; right: number; top: number; bottom: number }
   const root = canvas.closest('main') ?? canvas.parentElement!
   root.addEventListener('wheel', wheel, { capture: true, passive: false })
   const pins = Array.from(root.querySelectorAll<HTMLElement>('.pin'))
@@ -616,7 +620,7 @@ export async function start(
     water.update(s, dt, walk.zone === 2)
     renderer.render(scene, camera)
     if (walk.zone < 0) project()
-    drawLabels?.(camera, blockers, width, height, !!transition || coverBlocksView)
+    drawLabels?.(camera, blockers, width, height, !!transition || coverBlocksView, liveCut)
   }
   render()
   renderer.setAnimationLoop(render)
