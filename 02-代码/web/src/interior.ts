@@ -465,10 +465,12 @@ export function interior(scene: T.Scene, m: Record<string, T.MeshStandardMateria
     splitPump(offset: number, roofOnly: boolean) {
       pump.position.y = roofOnly ? 0 : offset
       pumpRoof.position.y = offset
+      return roofOnly ? [pumpRoof] : [pump, pumpRoof]
     },
     splitGate(offset: number, roofOnly: boolean) {
       gate.position.y = roofOnly ? 0 : offset
       gateRoof.position.y = offset
+      return roofOnly ? [gateRoof] : [gate, gateRoof]
     },
   })
 }

@@ -690,10 +690,12 @@ export function architecture(scene: THREE.Scene, m: Record<string, Mat>) {
   function splitPump(offset: number, roofOnly: boolean) {
     pump.position.y = roofOnly ? 0 : offset
     pumpRoof.position.y = roofOnly ? offset : 0
+    return [roofOnly ? pumpRoof : pump]
   }
   function splitGate(offset: number, roofOnly: boolean) {
     platform.position.y = gate.position.y = roofOnly ? 0 : offset
     gateRoof.position.y = roofOnly ? offset : 0
+    return roofOnly ? [gateRoof] : [gate, platform]
   }
   return { shell, splitPump, splitGate }
 }

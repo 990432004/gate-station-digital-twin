@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { ArrowLeft, ArrowRight, ArrowUp, ArrowDown, Check, Route, Download, Pause } from 'lucide-vue-next'
-import { zones, type Walk } from './patrol'
+import { zones, patrolSpeeds, type Walk } from './patrol'
 import { type State } from './model'
 const props = defineProps<{ walk: Walk; state: State }>()
 const emit = defineEmits<{
   jump: [zone: number, index?: number]
   tour: []
-  press: [key: string, on: boolean]
+  direction: [key: string]
+  speed: [value: number]
 }>()
 const zone = computed(() => zones[props.walk.zone])
 const directions = [
@@ -44,18 +45,15 @@ function toggle() {
   } catch {}
 }
 function download() {
-  const data = { project: '澥浦闸站 · 模拟巡检', records: Object.values(records.value) }
+  const data = { project: '澥浦闸站 · 巡检', records: Object.values(records.value) }
   const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }))
   const link = document.createElement('a')
   link.href = url
-  link.download = '澥浦闸站-模拟巡检.json'
+  link.download = '澥浦闸站-巡检.json'
   link.click()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
-function press(e: PointerEvent, key: string) {
-  ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
-  emit('press', key, true)
-}
+const moving = computed(() => directions.find(([code]) => code === props.walk.direction)?.[1])
 </script>
 <template>
   <div class="patrol">
@@ -74,7 +72,7 @@ function press(e: PointerEvent, key: string) {
       <div class="asset">
         {{ device }}<span>{{ metric }}</span>
       </div>
-      <div class="virtual" v-if="walk.zone === 2">虚拟观察步道 · 高程 −3.30 m</div>
+      <div class="virtual" v-if="walk.zone === 2">叶轮观察步道 · 高程 −3.30 m</div>
       <div class="route" role="group" aria-label="巡检点位">
         <button
           v-for="(_, i) in zone.xs"
@@ -96,12 +94,24 @@ function press(e: PointerEvent, key: string) {
         <Check />{{ records[id] ? '已检查 · 撤销' : '标记已检查' }}
       </button>
     </div>
+    <div class="speeds" role="group" aria-label="巡检倍速">
+      <span>巡检倍速</span>
+      <button
+        v-for="rate in patrolSpeeds"
+        :key="rate"
+        :aria-pressed="walk.speed === rate"
+        :class="{ chosen: walk.speed === rate }"
+        @click="emit('speed', rate)"
+      >
+        {{ rate }}×
+      </button>
+    </div>
     <div class="progress">
       <div class="stats">
         <span aria-live="polite"
           >巡检点 <strong>{{ count }}</strong> / {{ total }}</span
         >
-        <button @click="download" title="导出本次模拟巡检记录" aria-label="导出巡检记录">
+        <button @click="download" title="导出本次巡检记录" aria-label="导出巡检记录">
           <Download />导出记录
         </button>
       </div>
@@ -113,7 +123,9 @@ function press(e: PointerEvent, key: string) {
           ? '已到通行边界，请调整方向'
           : walk.auto
             ? '正在自动巡游，拖动可切换为手动'
-            : '方向键或 WASD 移动 · 拖动环视'
+            : moving
+              ? '正在' + moving + '，再次点击同一方向停止'
+              : '点按方向键启停 · WASD 移动 · 拖动环视'
       }}
     </div>
     <Teleport to="main">
@@ -123,11 +135,11 @@ function press(e: PointerEvent, key: string) {
           :key="key"
           :aria-label="label"
           class="plate"
-          @pointerdown.prevent="press($event, key)"
-          @lostpointercapture="emit('press', key, false)"
-          @keydown.enter.space.prevent="emit('press', key, true)"
-          @keyup.enter.space.prevent="emit('press', key, false)"
-          @blur="emit('press', key, false)"
+          :class="{ moving: walk.direction === key }"
+          :aria-pressed="walk.direction === key"
+          :title="walk.direction === key ? '停止' + label : '持续' + label"
+          @click="emit('direction', key)"
+          @keydown.enter="$event.repeat && $event.preventDefault()"
           @contextmenu.prevent
         >
           <component :is="icon" />
@@ -141,7 +153,7 @@ function press(e: PointerEvent, key: string) {
   display: grid;
   min-width: 0;
   grid-template-columns: minmax(0, 1fr);
-  gap: 15px;
+  gap: 12px;
   color: #eff8ff;
   font-size: 14px;
   font-variant-numeric: tabular-nums;
@@ -169,7 +181,7 @@ function press(e: PointerEvent, key: string) {
 .places button,
 .route button,
 .auto {
-  background: #91c5eb18;
+  background: var(--tint);
   color: #d8e9f8;
 }
 .places button:hover,
@@ -197,7 +209,7 @@ function press(e: PointerEvent, key: string) {
   font-size: 15px;
 }
 .asset span {
-  color: #73d5ff;
+  color: var(--accent);
   font-size: 13px;
   font-weight: 400;
 }
@@ -205,7 +217,7 @@ function press(e: PointerEvent, key: string) {
 .guidance {
   font-size: 12px;
   line-height: 18px;
-  color: #bdd3e5;
+  color: var(--muted);
 }
 .guidance.blocked {
   color: #ffd38e;
@@ -242,13 +254,34 @@ function press(e: PointerEvent, key: string) {
   grid-template-columns: 0.92fr 1.08fr;
 }
 .actions .auto {
-  color: #98deff;
+  color: var(--accent);
 }
 #check-in.checked {
   background: #0c685f;
 }
 #check-in.checked:hover {
   background: #107d72;
+}
+.speeds {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 1.3fr repeat(3, 1fr);
+  gap: 5px;
+  color: #d3e4f1;
+  font-size: 13px;
+}
+.speeds button {
+  height: 32px;
+  background: var(--tint);
+}
+.speeds button:hover {
+  background: #54c6ff30;
+}
+.speeds .chosen {
+  background: #118ac438;
+  color: #a1eaff;
+  box-shadow: inset 0 0 0 1px #52d5ff88;
+  font-weight: 500;
 }
 .stats {
   color: #d3e4f1;
@@ -260,7 +293,7 @@ function press(e: PointerEvent, key: string) {
 }
 .stats button {
   height: 30px;
-  color: #73d5ff;
+  color: var(--accent);
 }
 .track {
   height: 4px;
@@ -270,7 +303,7 @@ function press(e: PointerEvent, key: string) {
   overflow: hidden;
 }
 .track > div {
-  background: #73d5ff;
+  background: var(--accent);
   height: 100%;
   transition: width 180ms;
 }
@@ -286,19 +319,32 @@ function press(e: PointerEvent, key: string) {
 }
 .pad button {
   height: var(--step);
-  touch-action: none;
+  touch-action: manipulation;
   pointer-events: auto;
   padding: 0;
   border-radius: 9px;
   color: #eff8ff;
-  background: #0a233ee8;
-  border: 1px solid #abdcff57;
+  backdrop-filter: blur(14px) saturate(130%);
+  background: linear-gradient(145deg, #123951dd, #061e33ea);
+  border: 1px solid #97e1ff6e;
+  box-shadow:
+    inset 0 1px 0 #d5f4ff17,
+    0 3px 12px #03213938;
 }
 .pad button:hover {
   background: #164a78;
 }
-.pad button:active {
-  background: #1675dc;
+.pad button:active,
+.pad button.moving {
+  color: white;
+  background: linear-gradient(145deg, #0c9ddc, #0861bc);
+  border-color: #a7ebff;
+  box-shadow:
+    0 0 16px #0ab4ff6b,
+    inset 0 0 0 1px #65e4ff96;
+}
+.pad button.moving svg {
+  stroke-width: 3;
 }
 :global(main.clean > .pad) {
   display: none;
@@ -311,13 +357,16 @@ function press(e: PointerEvent, key: string) {
 }
 @media (max-width: 760px), (max-height: 620px) {
   .patrol {
-    gap: 7px;
+    gap: 5px;
   }
   .patrol button {
     height: 34px;
   }
+  .speeds button {
+    height: 30px;
+  }
   .route {
-    margin-top: 5px;
+    margin-top: 4px;
   }
   .asset {
     font-size: 14px;

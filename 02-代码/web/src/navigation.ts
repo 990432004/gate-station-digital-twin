@@ -74,7 +74,7 @@ const defaultTabs: Record<View, number> = {
   sluice: 2,
 }
 
-type Viewer = Pick<Awaited<ReturnType<typeof start>>, 'go' | 'split' | 'inspect'>
+type Viewer = Pick<Awaited<ReturnType<typeof start>>, 'go' | 'split' | 'inspect' | 'sideView' | 'recenter'>
 type Cut = { building: Building; floor: number; height: number }
 
 export function navigation(viewer: () => Viewer | undefined, walk: Walk) {
@@ -83,6 +83,7 @@ export function navigation(viewer: () => Viewer | undefined, walk: Walk) {
     view: 'home' as View,
     origin: 'home' as Overview,
     cut: null as Cut | null,
+    side: false,
     collapsed: false,
     params: false,
     tab: 0,
@@ -107,6 +108,7 @@ export function navigation(viewer: () => Viewer | undefined, walk: Walk) {
       if (view === 'home' || view === 'park') this.origin = view
       if (unit !== undefined) this.unit = unit
       this.collapsed = false
+      this.side = false
       this.cut = null
       this.view = view
       if (this.params) settingsView = view
@@ -118,9 +120,16 @@ export function navigation(viewer: () => Viewer | undefined, walk: Walk) {
     },
     layers(building: Building, floor: number, height: number, manual = false) {
       if (walk.zone >= 0 || this.point !== building) return
+      if (!manual) this.side = false
       this.view = building
       this.cut = { building, floor, height }
       viewer()?.split(building, floor, height, manual)
+    },
+    perspective(side: boolean) {
+      if (walk.zone >= 0) return
+      this.side = !!this.cut && side
+      if (this.side) viewer()?.sideView()
+      else viewer()?.recenter()
     },
     settings() {
       if (walk.zone >= 0) return

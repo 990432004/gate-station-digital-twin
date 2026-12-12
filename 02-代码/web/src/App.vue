@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, onBeforeUnmount, watch } from 'vue'
+import { ref, nextTick, shallowRef, reactive, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import {
+  Boxes,
   MapPinned,
   PanelLeftClose,
   PanelLeftOpen,
@@ -27,10 +28,14 @@ import {
 } from 'lucide-vue-next'
 import { start, locations } from './scene'
 import { initial, flow, preset, type State, settings, tabs, value, set } from './model'
-import { patrolState } from './patrol'
+import { patrolState, zones } from './patrol'
 import { navigation, names, tabViews, type Point } from './navigation'
 import Destinations from './Destinations.vue'
 import Inspection from './Inspection.vue'
+import { buildings, type Building } from './floors'
+import { assetPosition, type Asset } from './assets'
+import DeviceLayer from './DeviceLayer.vue'
+import DevicePanel from './DevicePanel.vue'
 
 let viewer: Awaited<ReturnType<typeof start>> | undefined
 const walk = reactive(patrolState())
@@ -52,11 +57,11 @@ const clock = ref(''),
   date = ref('')
 const info = [
   '水位按报告高程显示，两侧可独立调整。',
-  '泵速为演示值，进出水门开度影响估算流量。',
+  '泵速与进、出水门开度共同影响泵排流量。',
   '单孔净宽 8 m。上游高于下游时，抬门后出现泄流。',
   '每组驱动两套链耙，输送带随最高转速运行。',
   '每台泵设两孔，每孔设工作门和事故门。',
-  '按额定运行比例模拟转动及仪表变化。',
+  '运行负荷按额定值的百分比调节。',
   '32 t / 5 t 双梁桥机，位置采用局部坐标。',
   '检修门换孔时自动提升，再横移至目标孔。',
   '万弓塘河采用直升门，岚山采用翻板门。',
@@ -74,13 +79,92 @@ function reset(i: number) {
   }
   paused.value = false
 }
+const layer = ref<InstanceType<typeof DeviceLayer>>()
+const selected = shallowRef<Asset>()
+const listing = ref(false)
+const inDevices = computed(() => listing.value || !!selected.value)
+const screen = computed(() => (selected.value ? 'device' : listing.value ? 'catalogue' : nav.screen))
+let focused = false
+function leaveDevice() {
+  selected.value = undefined
+  if (focused && walk.zone < 0) nav.perspective(false)
+  focused = false
+}
+function showDevices() {
+  viewer?.person.clear()
+  leaveDevice()
+  listing.value = true
+  nav.collapsed = false
+}
+function selectDevice(a: Asset, locate = false) {
+  viewer?.person.clear()
+  nav.collapsed = false
+  selected.value = a
+  if (locate) focusDevice()
+}
+function focusDevice() {
+  const a = selected.value
+  if (!a || !viewer) return
+  if (walk.zone >= 0 || a.mode === 'patrol') {
+    const zone = walk.zone >= 0 ? walk.zone : a.zones[0]
+    const x = a.pos(state)[0]
+    const station =
+      a.station ?? zones[zone].xs.reduce((k, v, i, xs) => (Math.abs(v - x) < Math.abs(xs[k] - x) ? i : k), 0)
+    nav.inspect(zone, station)
+    viewer.person.lookAt(a.pos(state))
+    return
+  }
+  nav.params = false
+  nav.side = false
+  if (a.floor !== undefined && a.site in buildings) {
+    const b = a.site as Building
+    if (nav.point !== b) nav.visit(b)
+    if (!nav.cut?.height || nav.cut.floor !== a.floor)
+      nav.layers(b, a.floor, nav.cut?.height || buildings[b].height)
+  } else if (nav.view !== a.view || nav.cut) nav.visit(a.view, a.station)
+  const at = assetPosition(a, state, nav.cut)
+  viewer.flyTo(
+    at.map((v, i) => v + a.eye[i]),
+    at,
+  )
+  focused = true
+}
+function backDevice() {
+  nav.collapsed = false
+  if (selected.value) leaveDevice()
+  else listing.value = false
+}
+async function toggleSettings() {
+  const row = selected.value?.rows[0]
+  if (inDevices.value) {
+    listing.value = false
+    leaveDevice()
+    nav.params = false
+  }
+  nav.settings()
+  if (row && nav.params) {
+    const tab = settings.findIndex((group) => group.includes(row))
+    if (tab < 0) return
+    nav.tab = tab
+    await nextTick()
+    if (tab === 4) picked.value = Number(row.key === 'emergency')
+    await nextTick()
+    const inputs = dock.value?.querySelectorAll<HTMLInputElement>('.parameters input')
+    const field = Array.from(inputs ?? []).find((el) => el.ariaLabel === row.label)
+    field?.focus({ preventScroll: true })
+    field?.scrollIntoView({ block: 'nearest' })
+  }
+}
 const compactName = computed(() => {
+  if (selected.value) return selected.value.name
+  if (listing.value) return '设备清单'
   if (nav.screen === 'inspection') return '站内巡检'
   if (nav.params) return '运行参数'
   return nav.point ? names[nav.point] : '场景导航'
 })
 function previous() {
-  if (nav.screen === 'point') nav.visit(nav.origin)
+  if (inDevices.value) backDevice()
+  else if (nav.screen === 'point') nav.visit(nav.origin)
   else nav.back()
 }
 function showClock() {
@@ -106,8 +190,17 @@ function key(e: KeyboardEvent) {
   if (e.key === 'Escape') {
     if (help.value) help.value = false
     else if (clean.value) clean.value = false
+    else if (inDevices.value) backDevice()
     else nav.back()
-  } else if (e.key.toLowerCase() === 'h' && !e.ctrlKey && !e.metaKey && !e.altKey && !help.value)
+  } else if (
+    !(e.target instanceof HTMLInputElement && e.target.type === 'search') &&
+    !e.isComposing &&
+    e.key.toLowerCase() === 'h' &&
+    !e.ctrlKey &&
+    !e.metaKey &&
+    !e.altKey &&
+    !help.value
+  )
     clean.value = !clean.value
 }
 onMounted(async () => {
@@ -120,7 +213,14 @@ onMounted(async () => {
   document.addEventListener('fullscreenchange', fullscreen)
   window.addEventListener('keydown', key)
   try {
-    viewer = await start(canvas.value!, state, target, () => paused.value, walk)
+    viewer = await start(
+      canvas.value!,
+      state,
+      target,
+      () => paused.value,
+      walk,
+      (...args) => layer.value?.draw(...args),
+    )
     ready.value = true
   } catch (e) {
     error.value = '三维场景加载失败，请检查 WebGL 2 支持及资源连接。'
@@ -150,7 +250,7 @@ watch(
 )
 
 watch(
-  () => [nav.screen, nav.point],
+  () => [screen.value, nav.point, selected.value?.id],
   () => {
     hover.value = null
     if (dock.value) dock.value.scrollTop = 0
@@ -160,7 +260,14 @@ watch(
 
 <template>
   <main
-    :class="{ ready, clean, folded: nav.collapsed, editing: nav.params, walking: walk.zone >= 0 }"
+    :class="{
+      ready,
+      clean,
+      folded: nav.collapsed,
+      editing: nav.params && !inDevices,
+      'device-mode': inDevices,
+      walking: walk.zone >= 0,
+    }"
     :style="{ '--dock-height': dockHeight + 'px' }"
   >
     <canvas ref="canvas" aria-label="澥浦闸站三维场景"></canvas>
@@ -182,10 +289,10 @@ watch(
         <button
           class="running plate"
           :class="{ paused }"
-          :title="paused ? '继续仿真' : '暂停仿真'"
+          :title="paused ? '继续运行' : '暂停运行'"
           @click="paused = !paused"
         >
-          <i></i>{{ paused ? '仿真暂停' : '仿真运行'
+          <i></i>{{ paused ? '已暂停' : '运行中'
           }}<component :is="paused ? Play : Pause" :size="13" fill="currentColor" />
         </button>
         <time title="北京时间"
@@ -196,7 +303,18 @@ watch(
         </button>
       </div>
     </header>
-    <div class="markers" v-show="labels && nav.screen === 'overview'">
+    <DeviceLayer
+      v-if="ready"
+      ref="layer"
+      :canvas="canvas"
+      :enabled="labels && !clean"
+      :selected="selected"
+      :state="state"
+      :nav="nav"
+      :walk="walk"
+      @pick="selectDevice"
+    />
+    <div class="markers" v-show="labels && nav.screen === 'overview' && !inDevices">
       <button
         class="pin"
         v-for="l in locations"
@@ -226,11 +344,24 @@ watch(
       id="navigation"
       class="navigator plate"
       ref="dock"
-      :data-screen="nav.screen"
+      :data-screen="screen"
       :aria-label="compactName"
     >
       <div class="dock-heading">
-        <template v-if="nav.screen === 'overview'">
+        <button v-if="inDevices" class="back" @click="backDevice">
+          <ArrowLeft />{{
+            selected && listing
+              ? '设备清单'
+              : nav.screen === 'inspection'
+                ? '返回巡检'
+                : nav.params
+                  ? '运行参数'
+                  : nav.point
+                    ? names[nav.point]
+                    : '场景导航'
+          }}
+        </button>
+        <template v-else-if="nav.screen === 'overview'">
           <MapPinned />
           <h2>场景导航</h2>
         </template>
@@ -244,6 +375,16 @@ watch(
           }}
         </button>
         <button
+          v-if="!listing && (!nav.params || selected)"
+          class="catalogue"
+          title="设备清单"
+          aria-label="设备清单"
+          @click="showDevices"
+        >
+          <Boxes />设备
+        </button>
+        <span v-else class="dock-name">{{ selected ? '设备详情' : listing ? '设备清单' : '' }}</span>
+        <button
           class="fold"
           title="收起面板"
           aria-label="收起面板"
@@ -254,7 +395,19 @@ watch(
           <PanelLeftClose class="desktop" /><ChevronDown class="phone" />
         </button>
       </div>
-      <div v-if="walk.zone >= 0" class="visit">
+      <DevicePanel
+        v-if="inDevices"
+        :listing="listing"
+        :site="nav.point"
+        :zone="walk.zone"
+        :selected="selected"
+        :state="state"
+        :target="target"
+        @adjust="adjust"
+        @select="selectDevice($event, true)"
+        @focus="focusDevice"
+      />
+      <div v-else-if="walk.zone >= 0" class="visit">
         <div class="site-heading">
           <Footprints class="point-icon" />
           <h2>站内巡检</h2>
@@ -264,14 +417,14 @@ watch(
           :state="state"
           @jump="(zone, station) => nav.inspect(zone, station)"
           @tour="viewer?.person.tour()"
-          @press="(key, on) => viewer?.person.press(key, on)"
+          @direction="(key) => viewer?.person.direction(key)"
+          @speed="(value) => viewer?.person.speed(value)"
         />
       </div>
       <div v-else-if="nav.params" class="parameters">
         <div class="site-heading">
           <SlidersHorizontal class="point-icon" />
           <h2>运行参数</h2>
-          <small>模拟</small>
         </div>
         <div class="scenarios">
           <button v-for="(name, i) in ['复位', '满负荷', '开闸', '停机']" :key="name" @click="reset(i)">
@@ -358,13 +511,16 @@ watch(
       <div class="rail plate">
         <button title="放大" aria-label="放大" @click="viewer?.zoom(0.8)"><Plus /></button>
         <button title="缩小" aria-label="缩小" @click="viewer?.zoom(1.25)"><Minus /></button>
-        <button title="恢复当前视角" aria-label="恢复当前视角" @click="viewer?.recenter()">
+        <button
+          title="恢复当前视角"
+          aria-label="恢复当前视角"
+          @click="selected ? focusDevice() : nav.perspective(false)"
+        >
           <LocateFixed />
         </button>
       </div>
       <div class="rail plate">
         <button
-          v-show="nav.screen === 'overview'"
           title="显示或隐藏标注"
           :aria-pressed="labels"
           aria-label="标注"
@@ -390,14 +546,14 @@ watch(
             ><small>下游水位</small><b>{{ state.tail.toFixed(2) }}</b> m</span
           >
         </div>
-        <div title="按模拟转速及进出水门开度估算">
+        <div title="按机组转速及进出水门开度估算">
           <Gauge /><span
             ><small>泵排流量</small><b>{{ q }}</b> m³/s</span
           >
         </div>
       </div>
-      <button class="tune" id="params" :aria-pressed="nav.params" @click="nav.settings()">
-        <SlidersHorizontal />{{ nav.params && !nav.collapsed ? '返回场景' : '运行参数' }}
+      <button class="tune" id="params" :aria-pressed="nav.params && !inDevices" @click="toggleSettings">
+        <SlidersHorizontal />{{ nav.params && !nav.collapsed && !inDevices ? '返回场景' : '运行参数' }}
       </button>
     </footer>
     <div
@@ -414,19 +570,19 @@ watch(
         </div>
 
         <p>
-          从「场景导航」或画面标注选择点位。点击楼层可展开楼体，拖动滑块调节抬升高度。用「全部点位」回到列表。
+          从「场景导航」或画面标注选择点位。点选楼层俯看内部，切换侧视后可查看上方楼层的抬升高度。点击设备标签或从「设备」中搜索，可查看运行参数和基础属性。
         </p>
         <p>
           拖动旋转，滚轮缩放，右键拖动平移。触屏支持单指旋转、双指缩放和平移。按 H 隐藏界面，Esc 逐级返回。
         </p>
         <p>
           打开「运行参数」调节工况，点击「定位」查看设备。巡检时用 WASD、方向键或屏幕方向键移动，按住 Shift
-          加速。退出巡检恢复原视图。
+          加速。屏幕方向键点一次持续移动，再点停止。1×、2×、4× 同时调节步行和自动巡游速度。
         </p>
         <p>
           模型依据 2020
-          年航拍、总平面与验收报告复原。设备细节和周边景观含推测。地下观察步道为虚拟增设，实际廊道层高程为
-          −8.30 m。参数仅用于本地演示，未接入现场控制或监测系统。
+          年航拍、总平面与验收报告复原。设备细节和周边景观含推测。为便于观察叶轮，模型中增设了地下步道，实际廊道层高程为
+          −8.30 m。参数在本地计算，未接入现场控制或监测系统。
         </p>
       </section>
     </div>

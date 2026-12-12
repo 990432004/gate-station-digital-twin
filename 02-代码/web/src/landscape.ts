@@ -540,9 +540,11 @@ export function landscape(scene: T.Group, m: any) {
     levels.forEach((group, i) => {
       group.position.y = i >= floor ? offset : 0
     })
+    return levels.slice(floor)
   }
   function splitWan(offset: number) {
     wanRoof.position.y = offset
+    return [wanRoof]
   }
 
   // Management centre. Three floor plates, ~2168 m² in total.

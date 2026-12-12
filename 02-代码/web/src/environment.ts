@@ -1,4 +1,5 @@
 import * as T from 'three'
+import { wetPassages } from './wetPassages'
 import { Water } from 'three/addons/objects/Water.js'
 import { advanceCurrents, currentTargets, type State } from './model'
 import {
@@ -181,6 +182,9 @@ export function river(scene: T.Scene) {
   water.receiveShadow = true
   scene.add(water)
   const shader = water.material
+  // Draw the free surface ahead of the translucent cut faces and spray.
+  shader.transparent = true
+  water.renderOrder = -1
   const u = shader.uniforms
   const target = new Float32Array(23)
   const energy = new Float32Array(23)
@@ -191,8 +195,10 @@ export function river(scene: T.Scene) {
   u.energy = uniforms.energy
   u.elapsed = uniforms.elapsed
   u.drift = { value: 0 }
+  let exposed = false, floor = 3.93
   u.expose = { value: false }
   u.turbulence = { value: turbulence() }
+  const passages = wetPassages(scene, uniforms, u.turbulence.value)
   shader.vertexShader =
     waterVertex +
     shader.vertexShader
@@ -204,6 +210,7 @@ export function river(scene: T.Scene) {
       .replace('getNoise( worldPosition.xz * size )', 'getNoise( flowing(worldPosition.xz) * size )')
       .replace('float rf0 = 0.3;', 'float rf0 = 0.16;')
       .replace('vec3 outgoingLight = albedo;', waterShading)
+      .replace('vec4( outgoingLight, alpha )', 'vec4( outgoingLight, alpha * opacity )')
   let first = true,
     lastReflection = 0
   // Reuse the reflection while the camera is stationary.
@@ -216,7 +223,10 @@ export function river(scene: T.Scene) {
     if (refresh || !lastProjection.equals(camera.projectionMatrix) || !prev.equals(camera.matrixWorld)) {
       lastProjection.copy(camera.projectionMatrix)
       mist.visible = false
+      const visible = passages.volume.visible
+      passages.volume.visible = false
       pass(...args)
+      passages.volume.visible = visible
       mist.visible = true
       prev.copy(camera.matrixWorld)
       refresh = false
@@ -227,13 +237,17 @@ export function river(scene: T.Scene) {
     invalidate() {
       refresh = true
     },
-    exposePump(on: boolean) {
-      u.expose.value = on
+    exposePump(on: boolean, boundary = 3.93) {
+      exposed = on
+      floor = boundary
     },
-    update(s: State, dt: number) {
+    update(s: State, dt: number, underground = false) {
       const changed = water.position.y !== s.level || u.tail.value !== s.tail - s.level
-      if (changed || water.visible === s.cut) refresh = true
-      mist.visible = water.visible = !s.cut
+      const section = exposed || s.cut
+      if (changed || water.visible === underground || u.expose.value !== section) refresh = true
+      u.expose.value = section
+      passages.update(s, exposed, floor, underground)
+      mist.visible = water.visible = !underground
       water.position.y = s.level
       u.tail.value = s.tail - s.level
       currentTargets(s, target)

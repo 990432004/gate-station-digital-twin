@@ -556,3 +556,230 @@ test('I004 · The parameter page remembers its category until the destination ch
   nav.settings()
   assert.equal(nav.tab, 1)
 })
+
+import { liftedMeshes } from '../src/floors.ts'
+import { Group, Mesh, MeshStandardMaterial, Scene, Texture, Vector3 } from 'three'
+import { wetPassages, bayCenters } from '../src/wetPassages.ts'
+
+function inspectionFixture(t) {
+  const old = { window: globalThis.window, document: globalThis.document }
+  const canvas = new EventTarget()
+  canvas.setPointerCapture = () => {}
+  canvas.clientWidth = 1000
+  const state = patrolState()
+  globalThis.window = new EventTarget()
+  globalThis.document = Object.assign(new EventTarget(), { querySelector: () => null })
+  const person = walker(canvas, new PerspectiveCamera(), state)
+  t.after(() => {
+    person.dispose()
+    for (const [key, value] of Object.entries(old)) {
+      if (value === undefined) delete globalThis[key]
+      else globalThis[key] = value
+    }
+  })
+  person.jump(0, 2)
+  function distance(dt) {
+    const { x, z } = state
+    person.tick(dt)
+    return Math.hypot(state.x - x, state.z - z)
+  }
+  function stopped() {
+    assert.equal(state.auto, false)
+    assert.equal(state.direction, '')
+    assert.equal(distance(0.25), 0)
+  }
+  return { person, canvas, state, distance, stopped }
+}
+
+test('I005 · Direction taps latch, change heading, scale live at 1×/2×/4× and stop on the next tap', (t) => {
+  const { person, state, distance, stopped } = inspectionFixture(t)
+  assert.equal(state.speed, 1)
+  person.direction('KeyW')
+  for (const rate of [1, 2, 4, 1]) {
+    person.speed(rate)
+    for (let i = 0; i < 2; i++) assert.ok(Math.abs(distance(0.1) - 0.4 * rate) < 1e-6)
+  }
+  for (const invalid of [0, -1, 3, Infinity, NaN]) person.speed(invalid)
+  assert.equal(state.speed, 1)
+  const x = state.x
+  person.direction('KeyS')
+  assert.ok(distance(0.1) > 0 && state.x < x)
+  person.direction('KeyS')
+  stopped()
+  person.jump(2, 3)
+  person.speed(4)
+  person.direction('KeyW')
+  person.tick(0.25)
+  assert.ok(state.blocked)
+  assert.notEqual(floor(state.zone, state.x, state.z), null)
+  stopped()
+})
+
+test('I005 · Keyboard, station changes, loss of focus and exit cancel latched movement', (t) => {
+  const { person, canvas, state, distance, stopped } = inspectionFixture(t)
+  person.direction('KeyW')
+  window.dispatchEvent(Object.assign(new Event('keydown'), { code: 'ArrowLeft' }))
+  assert.equal(state.direction, '')
+  assert.ok(distance(0.1) > 0)
+  window.dispatchEvent(new Event('blur'))
+  stopped()
+  person.direction('KeyD')
+  canvas.dispatchEvent(Object.assign(new Event('pointerdown'), { pointerId: 3, clientX: 10, clientY: 20 }))
+  canvas.dispatchEvent(Object.assign(new Event('pointermove'), { pointerId: 3, clientX: 38, clientY: 20 }))
+  assert.equal(state.direction, 'KeyD')
+  assert.ok(distance(0.1) > 0)
+  person.direction('KeyW')
+  person.jump(0, 4)
+  assert.equal(state.station, 4)
+  stopped()
+  person.direction('KeyA')
+  person.jump(1, 2)
+  assert.equal(state.zone, 1)
+  stopped()
+  person.direction('KeyD')
+  window.dispatchEvent(new Event('blur'))
+  stopped()
+  person.direction('KeyA')
+  document.hidden = true
+  document.dispatchEvent(new Event('visibilitychange'))
+  stopped()
+  document.hidden = false
+  person.direction('KeyD')
+  person.jump(-1)
+  person.direction('KeyW')
+  stopped()
+})
+
+test('I005 · Auto tour replaces manual travel, preserves dwell and accepts a live speed change', (t) => {
+  const { person, state, distance, stopped } = inspectionFixture(t)
+  person.direction('KeyD')
+  person.speed(4)
+  person.tour()
+  assert.equal(state.direction, '')
+  assert.equal(distance(1.6), 0)
+  assert.ok(Math.abs(distance(0.2) - 3.2) < 1e-6)
+  person.speed(2)
+  assert.ok(Math.abs(distance(0.2) - 1.6) < 1e-6)
+  person.direction('KeyW')
+  assert.equal(state.auto, false)
+  assert.equal(state.direction, 'KeyW')
+  person.tour()
+  window.dispatchEvent(new Event('blur'))
+  stopped()
+  person.tour()
+  person.clear()
+  stopped()
+})
+
+test('I005 · Ten distinct floor cameras look down through the lifted tier at the exposed storey', () => {
+  const views = new Set()
+  const footprints = {
+    house: [-3.9, 63.6, -25.9, 25.9],
+    gate: [-63.6, -3.9, 11.8, 25.9],
+    management: [62, 90, 40, 114],
+    wan: [167, 198, 4, 22],
+  }
+  for (const [id, { floors }] of Object.entries(buildings)) {
+    const [left, right, back, front] = footprints[id]
+    let previous = Infinity
+    for (const { name, eye, target, frame } of floors) {
+      const sight = new Vector3(...eye).sub(new Vector3(...target))
+      const [x, y, z] = target
+      assert.ok(x > left && x < right && z > back && z < front, name)
+      assert.ok(y < previous, name)
+      previous = y
+      // At the default camera inclination the renderer must fully hide the roof.
+      assert.ok(sight.y / sight.length() >= 0.73, name)
+      assert.ok(frame.length === 2 && frame.every((v) => Number.isFinite(v) && v > 0), name)
+      views.add(eye.join(','))
+    }
+  }
+  assert.equal(views.size, 10)
+})
+
+test('I005 · Overhead cuts hide only raised meshes and restore original materials, shadows and visibility', () => {
+  const raised = liftedMeshes()
+  const paint = new MeshStandardMaterial({ opacity: 0.8 })
+  const roof = new Group(),
+    lower = new Group()
+  const panel = new Mesh(undefined, paint),
+    hidden = new Mesh(undefined, paint)
+  const neighbour = new Mesh(undefined, paint)
+  panel.castShadow = true
+  hidden.visible = false
+  roof.add(new Group().add(panel, hidden))
+  lower.add(neighbour)
+  raised.select('house', 0, 12, [roof])
+  assert.equal(panel.castShadow, false)
+  assert.ok(raised.reveal(0.5))
+  const fade = panel.material
+  assert.notEqual(fade, paint)
+  assert.equal(fade.opacity, 0.4)
+  assert.equal(fade.transparent, true)
+  assert.equal(fade.depthWrite, false)
+  assert.equal(neighbour.material, paint)
+  assert.equal(paint.opacity, 0.8)
+  raised.select('house', 0, 20, [roof])
+  assert.equal(raised.reveal(0.5), false)
+  raised.reveal(0)
+  assert.equal(panel.visible, false)
+  assert.equal(neighbour.visible, true)
+  raised.reveal(1)
+  assert.equal(panel.material, paint)
+  assert.ok(panel.visible && !hidden.visible)
+  raised.reveal(0)
+  raised.select('house', 1, 10, [lower])
+  assert.ok(panel.visible && panel.castShadow && !hidden.visible)
+  raised.reveal(0)
+  assert.equal(neighbour.visible, false)
+  raised.select('house', 1, 0, [])
+  assert.ok(neighbour.visible && !neighbour.castShadow)
+  raised.select('gate', 0, 8, [roof])
+  raised.reveal(0.25)
+  let releases = 0
+  fade.addEventListener('dispose', () => releases++)
+  raised.dispose()
+  assert.equal(releases, 1)
+  assert.equal(panel.material, paint)
+  assert.ok(panel.visible && panel.castShadow && !hidden.visible)
+})
+
+test('I005 · Five pressure passages encode ten independent outlets and follow water levels and cuts', () => {
+  const shared = { energy: { value: new Float32Array(23) }, elapsed: { value: 0 } }
+  const { volume, update } = wetPassages(new Scene(), shared, new Texture())
+  const { passage, position } = volume.geometry.attributes
+  const ports = new Map()
+  assert.deepEqual(bayCenters, zones[0].xs)
+  assert.equal(passage.count, position.count)
+  assert.ok(position.array.every(Number.isFinite))
+  for (let i = 0; i < passage.count; i++) {
+    const id = passage.getX(i),
+      kind = passage.getY(i)
+    if (!ports.has(id)) ports.set(id, new Set())
+    ports.get(id).add(kind)
+    const axis = bayCenters[Math.floor((id - 6) / 2)]
+    const offset = position.getX(i) - axis
+    assert.ok(Math.abs(offset) <= 5.351)
+    if ([2, 4, 6].includes(kind)) assert.ok((id % 2 ? offset : -offset) >= 0.749)
+    if (kind === 0) assert.equal(passage.getZ(i), 0)
+  }
+  assert.equal(ports.size, 10)
+  for (let id = 6; id < 16; id++) assert.deepEqual(ports.get(id), new Set([0, 1, 2, 3, 4, 5, 6]))
+  const state = { ...initial(), cut: false }
+  const { uniforms } = volume.material
+  assert.equal(uniforms.energy, shared.energy)
+  update(state, false, Infinity, false)
+  assert.equal(volume.visible, false)
+  state.level = 3.25
+  state.tail = 0.44
+  update(state, true, 0.5, false)
+  assert.ok(volume.visible && !uniforms.gallery.value)
+  assert.deepEqual(uniforms.stages.value.toArray(), [3.25, 0.44])
+  update(state, true, -5, false)
+  assert.ok(volume.visible && uniforms.gallery.value)
+  state.cut = true
+  update(state, false, Infinity, true)
+  assert.ok(!volume.visible && !uniforms.gallery.value)
+  update(state, false, Infinity, false)
+  assert.ok(volume.visible)
+})

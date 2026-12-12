@@ -25,7 +25,9 @@ export function channelSurface() {
     [-254, -239, 3],
     [-231, -204, 0.5],
     [-96, -48, 3],
-    [-47, -14, 1],
+    [-47, -26, 1],
+    [-25.9, -25.9, 1],
+    [-25, -14, 1],
     [-13, 31, 0.5],
     [32, 92, 3],
   )
@@ -118,7 +120,9 @@ export const waterVertex = `
 export const surfaceMotion = `
   worldPosition=mirrorCoord;
   float power=energy[int(current.x)];
-  float foam=power*current.y;
+  // Match the level of the discharge well at its portal before the jet rises.
+  float outletRamp = current.x>=6. && current.x<16. ? smoothstep(0.,1.25,current.z) : 1.;
+  float foam=power*current.y*outletRamp;
   float d=current.z;
   float crossAxis=mix(worldPosition.x,worldPosition.z,current.w);
   float run=d-elapsed*3.6;
@@ -142,7 +146,19 @@ export const waterFragment = `
 `
 export const waterShading = `
   vec2 p=worldPosition.xz;
-  if(expose && p.x> -3.9 && p.x<63.6 && abs(p.y)<25.9) discard;
+  float opacity=1.;
+  // Only the wet wells have a free surface in the station. Keep them on the
+  // same reflective mesh as the river, without drawing over the dry galleries.
+  if(p.x> -3.9 && p.x<63.6 && abs(p.y)<25.9) {
+    if(p.y> -17. && p.y<21.8) discard;
+    float x=abs(p.x-29.85);
+    float dx=min(x,min(abs(x-13.7),abs(x-25.9)));
+    if(dx>5.35 || (p.y<0. && dx<.75)) discard;
+    if(expose) opacity=mix(.59,1.,smoothstep(22.7,25.9,abs(p.y)));
+  }
+  // Leave the main sluice leaf and its sill legible in section views.
+  if(expose && p.x< -3.9 && p.x> -63.6)
+    opacity=mix(.41,1.,smoothstep(6.,14.,abs(p.y-16.7)));
   vec2 driftUV=flowing(p);
   float swell=texture2D(turbulence,driftUV*vec2(.055,.024)).r;
   float ripples=texture2D(turbulence,driftUV*vec2(.16,.52)+swell*.2).r;

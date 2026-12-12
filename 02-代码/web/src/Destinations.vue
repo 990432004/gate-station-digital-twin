@@ -10,6 +10,7 @@ import {
   Dam,
   Waypoints,
   Layers,
+  View as ViewIcon,
   ChevronLeft,
   ChevronRight,
   ChevronsUp,
@@ -131,6 +132,9 @@ const activeLabel = computed(() =>
     <div v-if="spec" class="floors">
       <div class="section-title">
         <Layers />分层拆楼
+        <button v-if="nav.cut?.height" class="side-view" @click="nav.perspective(!nav.side)">
+          <ViewIcon />{{ nav.side ? '俯视' : '侧视' }}
+        </button>
         <button v-if="nav.cut?.height" @click="height(0)"><RotateCcw />收拢</button>
         <button v-else-if="nav.cut" @click="openLevel(nav.cut.floor)"><ChevronsUp />抬升</button>
       </div>

@@ -1,4 +1,4 @@
-import { buildings, floorLift, type Building } from './floors'
+import { buildings, floorLift, liftedMeshes, type Building } from './floors'
 import { nearPlane } from './depth'
 import { walker, type Walk } from './patrol'
 import { interior } from './interior'
@@ -98,6 +98,13 @@ export async function start(
   target: Params,
   paused: () => boolean,
   walk: Walk,
+  drawLabels?: (
+    camera: T.PerspectiveCamera,
+    obstacles: { left: number; right: number; top: number; bottom: number }[],
+    width: number,
+    height: number,
+    blocked: boolean,
+  ) => void,
 ) {
   const scene = new T.Scene(),
     camera = new T.PerspectiveCamera(40, 1, 0.14, 2000)
@@ -152,28 +159,34 @@ export async function start(
     lastFocus = 2
   let bookmark: { eye: T.Vector3; target: T.Vector3 } | undefined
   let snapFrame = true
+  let cameraRole: 'preset' | 'detail' | 'side' = 'preset'
+  const raised = liftedMeshes()
   const lift = floorLift((id, floor, gap) => {
     const boundary = buildings[id].floors[floor].boundary
     const roof = !Number.isFinite(boundary)
     const slab = roof ? 0 : gap
     switch (id) {
       case 'house':
-        building.splitPump(gap, roof)
-        hall.splitPump(gap, roof)
-        works.splitPump(slab, boundary)
-        machine.splitPump(slab, boundary)
-        water.exposePump(slab > 0)
+        raised.select(id, floor, gap, [
+          ...building.splitPump(gap, roof),
+          ...hall.splitPump(gap, roof),
+          ...works.splitPump(slab, boundary),
+          ...machine.splitPump(slab, boundary),
+        ])
+        water.exposePump(slab > 0, boundary)
         break
       case 'gate':
-        building.splitGate(gap, roof)
-        hall.splitGate(gap, roof)
-        machine.splitGate(slab)
+        raised.select(id, floor, gap, [
+          ...building.splitGate(gap, roof),
+          ...hall.splitGate(gap, roof),
+          ...machine.splitGate(slab),
+        ])
         break
       case 'management':
-        land.splitManagement(boundary, gap)
+        raised.select(id, floor, gap, land.splitManagement(boundary, gap))
         break
       case 'wan':
-        land.splitWan(gap)
+        raised.select(id, floor, gap, land.splitWan(gap))
         break
     }
     water.invalidate()
@@ -181,9 +194,15 @@ export async function start(
   })
   function split(id: Building, floor: number, gap: number, manual = false) {
     if (walk.zone >= 0) return
+    const refocus =
+      id !== splitView ||
+      floor !== selectedFloor ||
+      (cameraRole !== 'side' && (gap === 0) !== (selectedGap === 0))
     if (id !== splitView) go(id, false, undefined, id)
     selectedFloor = floor
     selectedGap = gap
+    // Dragging a height slider should never restart an in-flight camera.
+    if (refocus || !manual) aimPreset(false)
     if (manual) lift.scrub(id, floor, gap)
     else lift.move(id, floor, gap)
   }
@@ -256,14 +275,24 @@ export async function start(
   }
 
   function aimPreset(immediate: boolean) {
-    const [a, b] = splitView ? [buildings[splitView].eye, buildings[splitView].target] : views[current]
-    const end = new T.Vector3(...a),
-      to = new T.Vector3(...b)
-    if (current === 'pump' || current === 'aux') {
-      const shift = [3.95, 16.15, 29.85, 43.55, 55.75][lastFocus] - 29.85
-      end.x += shift
-      to.x += shift
-    }
+    const level = splitView && selectedGap ? buildings[splitView].floors[selectedFloor] : undefined
+    const [a, b] = level ? [level.eye, level.target] : views[current]
+    const shift =
+      current === 'pump' || current === 'aux' ? [3.95, 16.15, 29.85, 43.55, 55.75][lastFocus] - 29.85 : 0
+    flyTo([a[0] + shift, a[1], a[2]], [b[0] + shift, b[1], b[2]], immediate)
+    cameraRole = 'preset'
+  }
+  function sideView() {
+    if (walk.zone >= 0 || !splitView) return
+    const { eye, target } = buildings[splitView].side
+    flyTo(eye, target)
+    cameraRole = 'side'
+  }
+  function flyTo(eye: readonly number[], target: readonly number[], immediate = false) {
+    if (walk.zone >= 0) return
+    cameraRole = 'detail'
+    const end = new T.Vector3().fromArray(eye),
+      to = new T.Vector3().fromArray(target)
     stopDamping()
     if (immediate) {
       camera.position.copy(end)
@@ -333,7 +362,7 @@ export async function start(
     free = { left: 0, right: w, top: 0, bottom: h }
     if (root.classList.contains('clean')) return
     const mobile = getComputedStyle(root).getPropertyValue('--bottom-nav').trim() === '1'
-    for (const el of root.querySelectorAll<HTMLElement>('.navigator,.tools,header,footer,.nav-toggle')) {
+    for (const el of root.querySelectorAll<HTMLElement>('.navigator,.tools,header,footer,.nav-toggle,.pad')) {
       const rect = el.getBoundingClientRect()
       if (!rect.width || !rect.height) continue
       const box = {
@@ -368,7 +397,7 @@ export async function start(
   function bindLayout() {
     observer.disconnect()
     observer.observe(canvas)
-    for (const el of root.querySelectorAll('.navigator,.tools,header,footer,.nav-toggle,.pin'))
+    for (const el of root.querySelectorAll('.navigator,.tools,header,footer,.nav-toggle,.pad,.pin'))
       observer.observe(el)
     measure()
   }
@@ -421,28 +450,28 @@ export async function start(
     lift: [1.38, 0.82],
     rack: [1.45, 0.71],
   }
-  const floorFrame: Record<Building, [number, number]> = {
-    house: [1.09, 0.79],
-    gate: [1.19, 0.74],
-    management: [1.2, 0.8],
-    wan: [1.16, 0.8],
-  }
   const frame = { x: 0, y: 0, zoom: 1 }
   let last = performance.now()
   function viewport(gap: number, elapsed: number) {
     const walking = walk.zone >= 0
-    const spec = !walking && splitView ? buildings[splitView] : undefined
-    const extra = spec ? Math.max(0, (gap - spec.height) / (spec.max - spec.height)) : 0
-    const [fw, fh] = spec && splitView ? floorFrame[splitView] : (framing[current] ?? [1.2, 0.78])
+    const side = !walking && splitView && cameraRole === 'side' ? buildings[splitView] : undefined
+    const level = splitView && selectedGap ? buildings[splitView].floors[selectedFloor] : undefined
+    const [fw, fh] =
+      cameraRole === 'detail'
+        ? [1.2, 0.78]
+        : (side?.side.frame ?? level?.frame ?? framing[current] ?? [1.2, 0.78])
     const availableW = Math.max(1, free.right - free.left) / height
     const availableH = Math.max(1, free.bottom - free.top) / height
     const fov = walking ? (width < height ? 86 : 72) : 40
     const zoom = walking
       ? Math.min(1, Math.max(0.72, availableW * 1.3))
-      : Math.min(current === 'home' ? 1.14 : 1, availableW / fw, availableH / (fh + 0.21 * extra))
+      : Math.min(current === 'home' ? 1.14 : 1, availableW / fw, availableH / fh)
     // setViewOffset 的负横向偏移将光轴移至右侧，正纵向偏移将光轴上移。
     const x = (width - free.left - free.right) / 2
-    const y = (height - free.top - free.bottom) / 2 - extra * height * zoom * 0.09
+    // 侧视时，抬升高度变化一半即为剖面中点的移动量。跟踪投影中心，
+    // 不强制重置用户调整过的视角或距离。
+    const dy = side ? ((side.height - gap) * 0.5) / Math.max(35, controls.getDistance()) : 0
+    const y = (height - free.top - free.bottom) / 2 + (dy * height * zoom) / (2 * Math.tan(Math.PI / 9))
     const k = snapFrame ? 1 : 1 - Math.exp(-elapsed * 13)
     const approach = (a: number, b: number, tol: number) => (Math.abs(a - b) < tol ? b : a + (b - a) * k)
     frame.x = approach(frame.x, x, 0.25)
@@ -481,9 +510,25 @@ export async function start(
       person.tick(elapsed)
       fill.position.set(walk.x + 1, walk.y + (walk.zone === 1 ? 4 : 6.8), walk.z - 1)
     } else controls.update()
-    if (!s.cut && camera.position.y < Math.max(s.level, s.tail) + 1)
+    const insidePump =
+      splitView === 'house' &&
+      selectedFloor > 0 &&
+      gap > 0 &&
+      camera.position.x > -3.9 &&
+      camera.position.x < 63.6 &&
+      camera.position.z > -17 &&
+      camera.position.z < 21.8
+    if (!s.cut && !insidePump && camera.position.y < Math.max(s.level, s.tail) + 1)
       camera.position.y = Math.max(s.level, s.tail) + 1
     const distance = controls.getDistance()
+    let coverBlocksView = false
+    if (gap > 0) {
+      // 剖面俯视和单机近景不显示上部。转至侧面时恢复整组，便于观察抬升距离。
+      const slope = (camera.position.y - controls.target.y) / distance
+      const hide = cameraRole === 'detail' ? 1 : T.MathUtils.smoothstep(slope, 0.25, 0.73)
+      coverBlocksView = hide < 0.42
+      if (raised.reveal(1 - hide * Math.min(1, gap))) water.invalidate()
+    }
     const near = nearPlane(camera.position.y - gap, camera.position.x, distance, walk.zone >= 0)
     if (camera.near !== near) {
       camera.near = near
@@ -497,20 +542,24 @@ export async function start(
     machine.update(s, dt)
     land.update(s)
     works.update(s, dt)
-    water.update(s, dt)
+    water.update(s, dt, walk.zone === 2)
     renderer.render(scene, camera)
     if (walk.zone < 0) project()
+    drawLabels?.(camera, blockers, width, height, !!transition || coverBlocksView)
   }
   render()
   renderer.setAnimationLoop(render)
   return {
     zoom,
+    flyTo,
+    sideView,
     recenter,
     split,
     go,
     inspect,
     person,
     dispose() {
+      raised.dispose()
       person.dispose()
       renderer.setAnimationLoop(null)
       changes.disconnect()

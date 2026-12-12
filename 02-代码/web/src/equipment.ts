@@ -189,6 +189,12 @@ function mainRopes(group: T.Group, finish: T.Material) {
         ring(turns * f * pitch - 0.505, 9.68 + dy + drumR * t, -drumR * c, t, -c, length)
       }
       ring(lead, 9.17 + dy, -drumR, 0, -1, length + 0.51)
+      // 拆楼时只保留卷筒缠绕段和出绳口。折叠跨层三角带的剩余各环，
+      // 归位后在同一缓冲区按闸门当前行程重算，不拉伸钢丝绳。
+      if (dy > 0) {
+        for (let j = 0; j < arc + 2; j++) ring(lead, 9.17 + dy, -drumR, 0, -1, length + 0.51)
+        continue
+      }
       length += 9.68 + dy - bottom
       for (let j = 0; j <= arc; j++) {
         const a = (PI * j) / arc,
@@ -269,7 +275,14 @@ export function equipment(scene: T.Scene, m: any) {
   const halfLiner = new T.CylinderGeometry(1, 1, 1, 40, 1, true, -half, PI)
   const envMap = shopLight()
   const cable = wireFinish(envMap)
-  const setMainRope = mainRopes(base, cable)
+  // 落在门槽内的闸叶和随楼板抬升的卷筒分别实例化。钢丝绳随各自的
+  // 启闭机一起淡出，避免俯视剖面时长绳穿过镜头或遮住闸门。
+  const pumpHeads = new T.Group(), gateHeads = new T.Group()
+  pumpHeads.name = '泵站 · 进出水启闭机及吊索'
+  gateHeads.name = '水闸 · 启闭机及吊索'
+  scene.add(pumpHeads, gateHeads)
+  const rising = new WeakMap<T.Object3D, T.Group>()
+  const setMainRope = mainRopes(gateHeads, cable)
   const steelPaint = metalSurface(m.metal)
   steelPaint.envMap = envMap
   steelPaint.metalness = 0.46
@@ -306,11 +319,14 @@ export function equipment(scene: T.Scene, m: any) {
     const obj = new T.Object3D()
     obj.position.set(x, y, z)
     parent.add(obj)
+    const assembly = rising.get(parent)
+    if (assembly) rising.set(obj, assembly)
     return obj
   }
   function emit(shape: T.BufferGeometry, col: number, mat: T.Matrix4, parent: T.Object3D = kinematics) {
-    const key = host.id + '|' + shape.id + '|' + (parent === kinematics ? 'S' : 'D')
-    if (!buckets.has(key)) buckets.set(key, { host, shape, refs: [], live: parent !== kinematics })
+    const batch = rising.get(parent) ?? host
+    const key = batch.id + '|' + shape.id + '|' + (parent === kinematics ? 'S' : 'D')
+    if (!buckets.has(key)) buckets.set(key, { host: batch, shape, refs: [], live: parent !== kinematics })
     buckets.get(key)!.refs.push({ parent, color: col, local: mat })
   }
   function b(
@@ -463,6 +479,8 @@ export function equipment(scene: T.Scene, m: any) {
   // travel/elevation values. Leaves stay in their slots during separation.
   const pumpFloor = frame()
   const gateFloor = frame()
+  rising.set(pumpFloor, pumpHeads)
+  rising.set(gateFloor, gateHeads)
   const updateLines: Array<() => void> = []
   // Stiffened steel lift gates. Wire ropes and twin drums are tied to the
   // actual gate position, so reversing or pausing works without time drift.
@@ -482,6 +500,7 @@ export function equipment(scene: T.Scene, m: any) {
     const floor = kind === 'gate' || kind === 'repair' ? gateFloor : pumpFloor
     const weight = frame(x, deck, z, floor),
       ropes = frame(x, deck, z)
+    rising.set(ropes, rising.get(floor)!)
     if (repair) weight.rotation.y = PI
     const drum = frame(0, 0.68, 0, weight)
     const main = kind === 'gate'
@@ -672,7 +691,7 @@ export function equipment(scene: T.Scene, m: any) {
       if (main) setMainRope(index, gate.position.y - sill, floor.position.y)
       else {
         ropes.position.y = deck + 0.68 + floor.position.y
-        ropes.scale.y = Math.max(0.08, ropes.position.y - gate.position.y - height - 0.34)
+        ropes.scale.y = floor.position.y > 0 ? 0.54 : Math.max(0.08, ropes.position.y - gate.position.y - height - 0.34)
       }
     })
   }
@@ -961,6 +980,7 @@ export function equipment(scene: T.Scene, m: any) {
     mesh.castShadow = shape !== nut
     mesh.receiveShadow = true
     host.add(mesh)
+    const gated = host === base || host === pumpHeads || host === gateHeads
     refs.forEach(({ color, local }, i) => {
       mesh.setColorAt(i, new T.Color(color))
       mesh.setMatrixAt(i, local)
@@ -969,7 +989,7 @@ export function equipment(scene: T.Scene, m: any) {
       mesh.instanceMatrix.setUsage(T.DynamicDrawUsage)
       mesh.frustumCulled = false
       flush.push(() => {
-        if (!host.visible || (host === base && !gateMoved)) return
+        if (!host.visible || (gated && !gateMoved)) return
         for (let i = 0; i < refs.length; i++) {
           const item = refs[i]
           mesh.setMatrixAt(i, temp.multiplyMatrices(item.parent.matrixWorld, item.local))
@@ -999,19 +1019,26 @@ export function equipment(scene: T.Scene, m: any) {
     const main = boundary <= 3.93 ? offset : 0
     const motor = boundary <= -5 ? offset : 0
     const aux = boundary <= 0.5 ? offset : 0
-    if (pumpFloor.position.y === main && lower.position.y === motor && auxiliaries.position.y === aux) return
+    const groups: T.Group[] = []
+    if (main) groups.push(upper, pumpHeads)
+    if (motor) groups.push(lower)
+    if (aux) groups.push(auxiliaries)
+    if (pumpFloor.position.y === main && lower.position.y === motor && auxiliaries.position.y === aux) return groups
     upper.position.y = pumpFloor.position.y = main
     lower.position.y = motor
     auxiliaries.position.y = aux
     visibleFloors()
     gateMoved = true
     uploadMotion()
+    return groups
   }
   function splitGate(offset: number) {
-    if (gateFloor.position.y === offset) return
-    gateSigns.position.y = gateFloor.position.y = offset
-    gateMoved = true
-    uploadMotion()
+    if (gateFloor.position.y !== offset) {
+      gateSigns.position.y = gateFloor.position.y = offset
+      gateMoved = true
+      uploadMotion()
+    }
+    return offset ? [gateHeads, gateSigns] : []
   }
   uploadMotion()
   return { update, upper, splitPump, splitGate }

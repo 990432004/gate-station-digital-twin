@@ -298,6 +298,7 @@ export function civil(scene: THREE.Scene, m: Record<string, THREE.MeshStandardMa
     gallery.parent.visible = boundary <= -5 && offset > 0.01
     midWalls.parent.visible = midSides.parent.visible = closed || boundary <= 0.5
     lowerWalls.parent.visible = lowerSides.parent.visible = closed || boundary <= -5
+    return pumpLayers.filter(({ elevation }) => elevation >= boundary).map(({ batch }) => batch.parent)
   }
 
   // Pump bays. Open cutaway exposes the five throats and the split discharge channels.
@@ -448,6 +449,54 @@ export function civil(scene: THREE.Scene, m: Record<string, THREE.MeshStandardMa
       for (let j = -2; j <= 2; j++)
         gallery.box(m.metal, x + j * 0.35, -8.24, z - sign * 1.16, 0.33, 0.04, 1.64)
     }
+  }
+  // 检修支线的隔断阀、手轮、表弯和压力表按常规泵站推定。
+  // 同轴阀体包覆直管，手轮和测压接头朝向检修走道，在管架之外留出操作空间。
+  const wheel = new THREE.TorusGeometry(0.31, 0.028, 8, 36)
+  const body = 0x166f87
+  for (const x of pumps) {
+    for (const sign of [-1, 1]) {
+      const z = 2.4 + sign * 4.6
+      gallery.add(nose, body, x, -7.52, z, 0.305, 0.93, 0.305, 0, 0, HALF_PI)
+      for (const side of [-1, 1]) {
+        const flange = x + side * 0.48
+        gallery.add(nose, teal, flange, -7.52, z, 0.397, 0.13, 0.397, 0, 0, HALF_PI)
+        gallery.add(nose, steel, flange, -7.52, z, 0.4, 0.025, 0.4, 0, 0, HALF_PI)
+        for (let bolt = 0; bolt < 10; bolt++) {
+          const a = bolt * Math.PI / 5
+          gallery.rod(steel, flange, -7.52 + Math.sin(a) * 0.345, z + Math.cos(a) * 0.345, 0.026, 0.171, 'x')
+        }
+      }
+      gallery.rod(body, x, -7.2, z, 0.211, 0.46)
+      gallery.rod(teal, x, -6.965, z, 0.259, 0.072)
+      gallery.rod(steel, x, -6.76, z, 0.051, 0.364)
+      gallery.rod(coal, x, -6.61, z, 0.089, 0.106)
+      gallery.add(wheel, orange, x, -6.61, z, 1, 1, 1, HALF_PI)
+      for (let k = 0; k < 3; k++) gallery.box(orange, x, -6.61, z, 0.612, 0.035, 0.035, 0, k * Math.PI / 3)
+      // Tilt the face towards the inspection aisle.
+      const gx = x + 0.984, gy = -6.695, gz = z - sign * 0.15
+      gallery.rod(steel, gx, -7.04, z, 0.035, 0.57)
+      gallery.rod(orange, gx, -7.16, z, 0.07, 0.093)
+      gallery.add(nose, coal, gx, gy, gz, 0.179, 0.092, 0.179, -sign * Math.PI / 4)
+      gallery.add(nose, cream, gx, gy + 0.036, gz - sign * 0.036, 0.149, 0.022, 0.149, -sign * Math.PI / 4)
+      gallery.box(orange, gx + 0.047, gy + 0.05, gz - sign * 0.05, 0.133, 0.019, 0.019)
+      gallery.rod(coal, gx, gy + 0.046, gz - sign * 0.046, 0.022, 0.036)
+    }
+    // 机旁小型配电柜，柜前保留通道，背面电缆沿服务平台下引。
+    const cx = x + 3.32
+    service.box(coal, cx, 0.586, -8.42, 1.12, 0.172, 0.69)
+    service.box(steel, cx, 1.553, -8.42, 1.034, 1.77, 0.59)
+    service.box(cream, cx, 1.558, -8.107, 0.998, 1.72, 0.042)
+    service.box(coal, cx, 2.039, -8.08, 0.723, 0.298, 0.026)
+    service.box(teal, cx, 2.052, -8.059, 0.583, 0.204, 0.018)
+    service.box(coal, cx + 0.406, 1.394, -8.044, 0.047, 0.229, 0.073)
+    for (let i = 0; i < 4; i++) {
+      const px = cx + (i - 1.5) * 0.16
+      service.rod(coal, px, 1.72, -8.068, 0.06, 0.034, 'z')
+      service.rod([orange, yellow, 0x499569, cream][i], px, 1.72, -8.047, 0.043, 0.038, 'z')
+      service.rod(coal, px, 0.754, -8.797, 0.038, 0.501)
+    }
+    for (let i = 0; i < 6; i++) service.box(teal, cx, 0.877 + i * 0.044, -8.081, 0.728, 0.019, 0.022)
   }
   for (const { batch } of pumpLayers) batch.flush()
 

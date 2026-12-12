@@ -7,8 +7,22 @@ export const zones = [
   { name: '启闭机房', asset: '卷扬机', xs: gates, grade: 9, aisle: 13.86 },
   { name: '地下泵廊', asset: '叶轮', xs: pumps, grade: -3.3, aisle: -4.33 },
 ]
+export const patrolSpeeds = [1, 2, 4] as const
+const walkingSpeed = 4
+const movementKeys = ['KeyW', 'KeyA', 'KeyS', 'KeyD']
+
 export function patrolState() {
-  return { zone: -1, station: 0, x: 0, z: 0, y: 0, auto: false, blocked: false }
+  return {
+    zone: -1,
+    station: 0,
+    x: 0,
+    z: 0,
+    y: 0,
+    auto: false,
+    blocked: false,
+    direction: '',
+    speed: 1,
+  }
 }
 export type Walk = ReturnType<typeof patrolState>
 
@@ -42,25 +56,62 @@ export function walker(canvas: HTMLCanvasElement, camera: T.PerspectiveCamera, p
     ArrowLeft: 'KeyA',
     ArrowRight: 'KeyD',
   }
-  function press(key: string, on: boolean) {
-    if (on) {
-      p.auto = false
-      held.add(key)
-    } else held.delete(key)
-  }
-  const clear = () => {
+  function clear() {
     drag = null
     held.clear()
+    p.auto = false
+    p.direction = ''
+    p.blocked = false
+    dwell = 0
+  }
+  // Physical keys can be combined while held. A screen direction latches
+  // exclusively until a second tap, a change of input or an aisle boundary.
+  function press(key: string, on: boolean) {
+    if (!on) {
+      held.delete(key)
+      return
+    }
+    if (p.zone < 0) return
+    if (movementKeys.includes(key)) {
+      p.auto = false
+      p.direction = ''
+      p.blocked = false
+    }
+    held.add(key)
+  }
+  function direction(key: string) {
+    if (p.zone < 0 || !movementKeys.includes(key)) return
+    const stop = p.direction === key
+    clear()
+    if (!stop) p.direction = key
+  }
+  function speed(value: number) {
+    if (patrolSpeeds.some((n) => n === value)) p.speed = value
   }
   window.addEventListener('blur', clear, options)
+  window.addEventListener('pagehide', clear, options)
+  document.addEventListener?.(
+    'visibilitychange',
+    () => {
+      if (document.hidden) clear()
+    },
+    options,
+  )
   window.addEventListener(
     'keydown',
     (e) => {
-      if (p.zone < 0 || e.metaKey || e.ctrlKey || e.altKey || document.querySelector('.backdrop')) return
+      if (p.zone < 0 || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return
+      const focused = e.target as HTMLElement | null
+      if (document.querySelector('.backdrop, main.device-mode') || focused?.isContentEditable) return
+      if (focused && ['INPUT', 'SELECT', 'TEXTAREA'].includes(focused.tagName)) return
+      if (e.code === 'Escape' || e.code === 'KeyH') {
+        clear()
+        return
+      }
       const key = keyMap[e.code] ?? e.code
-      if (['KeyW', 'KeyS', 'KeyA', 'KeyD', 'ShiftLeft', 'ShiftRight'].includes(key)) {
+      if (movementKeys.includes(key) || key === 'ShiftLeft' || key === 'ShiftRight') {
         e.preventDefault()
-        press(key, true)
+        if (!e.repeat) press(key, true)
       }
     },
     options,
@@ -69,7 +120,9 @@ export function walker(canvas: HTMLCanvasElement, camera: T.PerspectiveCamera, p
   canvas.addEventListener(
     'pointerdown',
     (e) => {
-      if (p.zone < 0 || drag !== null) return
+      if (p.zone < 0 || drag !== null || document.querySelector('main.device-mode')) return
+      // Looking around must not interrupt a latched direction or held key.
+      p.auto = false
       drag = e.pointerId
       x0 = e.clientX
       y0 = e.clientY
@@ -107,8 +160,6 @@ export function walker(canvas: HTMLCanvasElement, camera: T.PerspectiveCamera, p
   function jump(zone: number, index = 0) {
     clear()
     p.zone = zone
-    p.auto = false
-    p.blocked = false
     if (zone < 0) return
     p.station = index
     p.z = zones[zone].aisle
@@ -118,10 +169,7 @@ export function walker(canvas: HTMLCanvasElement, camera: T.PerspectiveCamera, p
     pose()
   }
   function tour() {
-    if (p.auto) {
-      p.auto = false
-      return
-    }
+    if (p.zone < 0 || p.auto) return clear()
     const area = p.zone
     jump(area, p.station === zones[area].xs.length - 1 ? 0 : p.station)
     p.auto = true
@@ -140,7 +188,7 @@ export function walker(canvas: HTMLCanvasElement, camera: T.PerspectiveCamera, p
         if (p.station === zone.xs.length - 1) p.auto = false
         else {
           const to = anchor(p.zone, p.station + 1)
-          p.x = Math.min(to, p.x + dt * 3.3)
+          p.x = Math.min(to, p.x + dt * walkingSpeed * p.speed)
           if (p.x === to) {
             p.station++
             dwell = 2.3
@@ -148,24 +196,40 @@ export function walker(canvas: HTMLCanvasElement, camera: T.PerspectiveCamera, p
         }
       }
     } else {
-      const f = Number(held.has('KeyW')) - Number(held.has('KeyS')),
-        r = Number(held.has('KeyD')) - Number(held.has('KeyA'))
-      const speed = held.has('ShiftLeft') || held.has('ShiftRight') ? 5 : 2.6
-      const d = (dt * speed) / Math.max(1, Math.hypot(f, r))
+      const active = (key: string) => Number(p.direction === key || held.has(key))
+      const f = active('KeyW') - active('KeyS'),
+        r = active('KeyD') - active('KeyA')
+      const sprint = held.has('ShiftLeft') || held.has('ShiftRight')
+      const d = (dt * (sprint ? 6 : walkingSpeed) * p.speed) / Math.max(1, Math.hypot(f, r))
       const count = Math.max(1, Math.ceil(d / 0.12))
       const dx = ((r * Math.cos(yaw) - f * Math.sin(yaw)) * d) / count
       const dz = ((-f * Math.cos(yaw) - r * Math.sin(yaw)) * d) / count
       const wasX = p.x,
         wasZ = p.z
       for (let i = 0; i < count; i++) {
+        if (p.direction && floor(p.zone, p.x + dx, p.z + dz) === null) {
+          p.direction = ''
+          p.blocked = true
+          break
+        }
         if (floor(p.zone, p.x + dx, p.z) !== null) p.x += dx
         if (floor(p.zone, p.x, p.z + dz) !== null) p.z += dz
       }
-      p.blocked = !!(f || r) && wasX === p.x && wasZ === p.z
+      if (d > 0 && (f || r) && wasX === p.x && wasZ === p.z) p.blocked = true
       p.y = floor(p.zone, p.x, p.z) ?? p.y
       p.station = zone.xs.reduce((a, x, i) => (Math.abs(x - p.x) < Math.abs(zone.xs[a] - p.x) ? i : a), 0)
     }
     pose()
   }
-  return { tick, jump, tour, press, clear, dispose: () => abort.abort() }
+  function lookAt([x, y, z]: readonly number[]) {
+    clear()
+    yaw = Math.atan2(p.x - x, p.z - z)
+    pitch = Math.atan2(y - p.y - 1.62, Math.hypot(x - p.x, z - p.z))
+    pose()
+  }
+  function dispose() {
+    clear()
+    abort.abort()
+  }
+  return { tick, jump, tour, press, direction, speed, clear, lookAt, dispose }
 }
