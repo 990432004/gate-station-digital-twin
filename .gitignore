@@ -1,0 +1,7 @@
+.DS_Store
+.env
+.env.*
+!.env.example
+*.blend1
+/02-代码/node_modules/
+/02-代码/dist/
