@@ -3,6 +3,13 @@ import { ref, nextTick, shallowRef, reactive, computed, onMounted, onBeforeUnmou
 import {
   Boxes,
   MapPinned,
+  Factory,
+  Dam,
+  Fence,
+  Building2,
+  Waypoints,
+  Map as MapIcon,
+  Scan,
   PanelLeftClose,
   PanelLeftOpen,
   ChevronDown,
@@ -20,7 +27,6 @@ import {
   CircleHelp,
   ArrowLeft,
   LocateFixed,
-  ChevronRight,
   Aperture,
   Footprints,
   Waves,
@@ -36,6 +42,27 @@ import { buildings, type Building } from './floors'
 import { assetPosition, type Asset } from './assets'
 import DeviceLayer from './DeviceLayer.vue'
 import DevicePanel from './DevicePanel.vue'
+import EquipmentHud from './EquipmentHud.vue'
+import MonitorHud from './MonitorHud.vue'
+
+const sections = {
+  monitor: '运行监测',
+  navigation: '场景导航',
+  equipment: '设备管理',
+  catalogue: '设备清单',
+  settings: '运行参数',
+  inspection: '巡检管理',
+} as const
+type Section = keyof typeof sections
+const icons = { house: Factory, gate: Dam, rack: Fence, management: Building2, wan: Waves, lan: Waypoints }
+const overview = ref<'equipment' | 'monitor' | null>('equipment')
+const sheet = ref<'left' | 'right' | 'hidden'>('left')
+const sheets = computed(() =>
+  overview.value === 'monitor' ? ['运行概况', '排水监测'] : ['设备概况', '工单记录'],
+)
+const sheetBody = ref<HTMLElement>()
+const sourceSite = ref<Point | null>(null)
+const fromChart = ref(false)
 
 let viewer: Awaited<ReturnType<typeof start>> | undefined
 const walk = reactive(patrolState())
@@ -84,13 +111,74 @@ const selected = shallowRef<Asset>()
 const listing = ref(false)
 const inDevices = computed(() => listing.value || !!selected.value)
 const screen = computed(() => (selected.value ? 'device' : listing.value ? 'catalogue' : nav.screen))
+const dashboard = computed(() => (screen.value === 'overview' && !nav.collapsed ? overview.value : null))
+const currentSection = computed<Section>(
+  () =>
+    dashboard.value ||
+    (inDevices.value ? 'catalogue' : walk.zone >= 0 ? 'inspection' : nav.params ? 'settings' : 'navigation'),
+)
+function activate(section: Section) {
+  if (!ready.value) return
+  if (dashboard.value === section) {
+    if (sheet.value === 'hidden') sheet.value = 'left'
+    return
+  }
+  if (section === 'settings' && walk.zone < 0) {
+    if (nav.params && !inDevices.value && !nav.collapsed) return
+    void toggleSettings()
+    return
+  }
+  if (section === 'catalogue') {
+    showDevices()
+    return
+  }
+  if (section === 'inspection' && walk.zone >= 0) {
+    leaveDevice()
+    listing.value = false
+    nav.collapsed = false
+    return
+  }
+  leaveDevice()
+  listing.value = false
+  if (walk.zone >= 0) nav.inspect(-1)
+  nav.params = false
+  nav.collapsed = false
+  if (section === 'settings') nav.settings()
+  else if (section === 'inspection') nav.inspect(Math.max(0, nav.zone))
+  else {
+    overview.value = section === 'navigation' ? null : section
+    sheet.value = 'left'
+    if (nav.point) nav.visit(nav.origin)
+  }
+}
+function chartDevice(a: Asset) {
+  fromChart.value = true
+  selectDevice(a, true)
+}
+function chartList(site: Point) {
+  showDevices()
+  sourceSite.value = site
+}
+function chartSettings(tab: number) {
+  nav.settings()
+  nav.tab = tab
+}
+watch(
+  [sheet, overview],
+  () => {
+    if (sheetBody.value) sheetBody.value.scrollTop = 0
+  },
+  { flush: 'post' },
+)
 let focused = false
 function leaveDevice() {
+  fromChart.value = false
   selected.value = undefined
   if (focused && walk.zone < 0) nav.perspective(false)
   focused = false
 }
 function showDevices() {
+  sourceSite.value = null
   viewer?.person.clear()
   leaveDevice()
   listing.value = true
@@ -131,7 +219,11 @@ function focusDevice() {
 }
 function backDevice() {
   nav.collapsed = false
-  if (selected.value) leaveDevice()
+  if (fromChart.value && overview.value) {
+    leaveDevice()
+    if (walk.zone >= 0) nav.inspect(-1)
+    nav.visit(nav.origin)
+  } else if (selected.value) leaveDevice()
   else listing.value = false
 }
 async function toggleSettings() {
@@ -162,6 +254,15 @@ const compactName = computed(() => {
   if (nav.params) return '运行参数'
   return nav.point ? names[nav.point] : '场景导航'
 })
+const overviewTitle = computed(() => (overview.value ? sections[overview.value] : '场景导航'))
+const deviceReturn = computed(() => {
+  if (fromChart.value) return '返回' + overviewTitle.value
+  if (listing.value && selected.value) return '设备清单'
+  if (walk.zone >= 0) return '返回巡检'
+  if (nav.params) return '运行参数'
+  if (nav.point) return names[nav.point]
+  return '返回' + overviewTitle.value
+})
 function previous() {
   if (inDevices.value) backDevice()
   else if (nav.screen === 'point') nav.visit(nav.origin)
@@ -170,7 +271,7 @@ function previous() {
 function showClock() {
   const d = new Date()
   clock.value = d.toLocaleTimeString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' })
-  date.value = d.toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' }).replaceAll('-', '.')
+  date.value = d.toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' })
 }
 let timer: number
 function fullscreen() {
@@ -191,6 +292,7 @@ function key(e: KeyboardEvent) {
     if (help.value) help.value = false
     else if (clean.value) clean.value = false
     else if (inDevices.value) backDevice()
+    else if (dashboard.value) activate('navigation')
     else nav.back()
   } else if (
     !(e.target instanceof HTMLInputElement && e.target.type === 'search') &&
@@ -262,6 +364,8 @@ watch(
   <main
     :class="{
       ready,
+      dashboard: !!dashboard,
+      'sheet-hidden': sheet === 'hidden',
       clean,
       folded: nav.collapsed,
       editing: nav.params && !inDevices,
@@ -272,37 +376,67 @@ watch(
   >
     <canvas ref="canvas" aria-label="澥浦闸站三维场景"></canvas>
     <div class="vignette"></div>
-    <header>
+    <header class="masthead">
       <div class="brand">
-        <svg class="brand-icon" viewBox="0 0 48 44" fill="none" aria-hidden="true">
-          <path d="M3 22V5h42v15l-6 3V11h-6v14l-6-2V11h-6v10l-6-2v-8H9v9z" fill="white" />
-          <path d="M1 26Q11 19 24 25T47 24v6q-11 7-23 1T1 32Z" fill="#45d6ff" />
-          <path d="M1 35Q11 28 24 34T47 33v6q-11 7-23 1T1 41Z" fill="#278eff" />
-        </svg>
-        <div>
-          <h1>澥浦闸站</h1>
-          <div class="en">XIEPU GATE STATION</div>
-        </div>
-        <span class="subtitle">姚江二通道数字孪生系统</span>
+        <h1>澥浦闸站数字孪生可视化平台</h1>
+        <div class="en">Xiepu Gate Station Digital Twin Visualization Platform</div>
       </div>
-      <div class="status">
+      <nav aria-label="主导航">
         <button
-          class="running plate"
-          :class="{ paused }"
-          :title="paused ? '继续运行' : '暂停运行'"
-          @click="paused = !paused"
+          v-for="(title, key) of sections"
+          :key="key"
+          :id="'nav-' + key"
+          :aria-current="currentSection === key ? 'page' : undefined"
+          @click="activate(key)"
         >
-          <i></i>{{ paused ? '已暂停' : '运行中'
-          }}<component :is="paused ? Play : Pause" :size="13" fill="currentColor" />
+          <span>{{ title }}</span>
         </button>
+      </nav>
+      <div class="status">
         <time title="北京时间"
           >{{ date }} <b>{{ clock }}</b></time
         >
+        <button
+          class="running"
+          :class="{ paused }"
+          :title="paused ? '继续运行' : '暂停运行'"
+          :aria-label="paused ? '继续运行' : '暂停运行'"
+          @click="paused = !paused"
+        >
+          <i></i><span>{{ paused ? '已暂停' : '运行中' }}</span>
+          <component :is="paused ? Play : Pause" fill="currentColor" />
+        </button>
         <button class="quiet" aria-label="操作帮助" title="操作帮助" @click="help = true">
           <CircleHelp />
         </button>
       </div>
     </header>
+    <div v-if="overview" v-show="dashboard" class="hud" :class="'show-' + sheet">
+      <div class="hud-switch">
+        <button
+          v-for="(side, index) of ['left', 'right'] as const"
+          :key="side"
+          :aria-pressed="sheet === side"
+          @click="sheet = side"
+        >
+          {{ sheets[index] }}
+        </button>
+        <button :aria-expanded="sheet !== 'hidden'" @click="sheet = sheet === 'hidden' ? 'left' : 'hidden'">
+          <ChevronUp v-if="sheet === 'hidden'" /><ChevronDown v-else />{{
+            sheet === 'hidden' ? '展开' : '收起'
+          }}
+        </button>
+      </div>
+      <div class="hud-sheet" ref="sheetBody">
+        <EquipmentHud
+          v-if="overview === 'equipment'"
+          :state="state"
+          @select="chartDevice"
+          @browse="chartList"
+        />
+        <MonitorHud v-else :state="state" @select="chartDevice" @settings="chartSettings" />
+      </div>
+    </div>
     <DeviceLayer
       v-if="ready"
       ref="layer"
@@ -327,7 +461,9 @@ watch(
         @blur="hover = null"
         @click="nav.visit(l.id)"
       >
-        <span>{{ l.label }}<ChevronRight /></span><i></i>
+        <span
+          ><b><component :is="icons[l.id]" /></b>{{ l.label }}</span
+        ><i></i>
       </button>
     </div>
     <button
@@ -340,7 +476,7 @@ watch(
       <PanelLeftOpen class="desktop" /><ChevronUp class="phone" />{{ compactName }}
     </button>
     <aside
-      v-show="!nav.collapsed"
+      v-show="!nav.collapsed && !dashboard"
       id="navigation"
       class="navigator plate"
       ref="dock"
@@ -348,19 +484,7 @@ watch(
       :aria-label="compactName"
     >
       <div class="dock-heading">
-        <button v-if="inDevices" class="back" @click="backDevice">
-          <ArrowLeft />{{
-            selected && listing
-              ? '设备清单'
-              : nav.screen === 'inspection'
-                ? '返回巡检'
-                : nav.params
-                  ? '运行参数'
-                  : nav.point
-                    ? names[nav.point]
-                    : '场景导航'
-          }}
-        </button>
+        <button v-if="inDevices" class="back" @click="backDevice"><ArrowLeft />{{ deviceReturn }}</button>
         <template v-else-if="nav.screen === 'overview'">
           <MapPinned />
           <h2>场景导航</h2>
@@ -368,9 +492,11 @@ watch(
         <button v-else class="back" @click="previous">
           <ArrowLeft />{{
             nav.screen === 'point'
-              ? '全部点位'
+              ? overview
+                ? '返回' + sections[overview]
+                : '全部点位'
               : nav.params
-                ? '返回' + (nav.point ? names[nav.point] : '场景导航')
+                ? '返回' + (nav.point ? names[nav.point] : overviewTitle)
                 : '退出巡检'
           }}
         </button>
@@ -398,7 +524,7 @@ watch(
       <DevicePanel
         v-if="inDevices"
         :listing="listing"
-        :site="nav.point"
+        :site="listing ? sourceSite || nav.point : nav.point"
         :zone="walk.zone"
         :selected="selected"
         :state="state"
@@ -509,6 +635,14 @@ watch(
         </div>
       </div>
       <div class="rail plate">
+        <button
+          v-if="dashboard"
+          :title="nav.view === 'park' ? '闸站总览' : '周边鸟瞰'"
+          :aria-label="nav.view === 'park' ? '闸站总览' : '周边鸟瞰'"
+          @click="nav.visit(nav.view === 'park' ? 'home' : 'park')"
+        >
+          <component :is="nav.view === 'park' ? Scan : MapIcon" />
+        </button>
         <button title="放大" aria-label="放大" @click="viewer?.zoom(0.8)"><Plus /></button>
         <button title="缩小" aria-label="缩小" @click="viewer?.zoom(1.25)"><Minus /></button>
         <button
@@ -534,7 +668,7 @@ watch(
         </button>
       </div>
     </div>
-    <footer class="plate" v-show="walk.zone < 0">
+    <footer class="plate" v-show="walk.zone < 0 && !dashboard">
       <div class="readings">
         <div>
           <Waves /><span
@@ -570,10 +704,11 @@ watch(
         </div>
 
         <p>
-          从「场景导航」或画面标注选择点位。点选楼层俯看内部，切换侧视后可查看上方楼层的抬升高度。点击设备标签或从「设备」中搜索，可查看运行参数和基础属性。
+          点选统计图例可筛选设备，点工单可定位设备。从「场景导航」或画面标注选择点位。点选楼层俯看内部，切换侧视后可查看上方楼层的抬升高度。点击设备标签或从「设备」中搜索，可查看运行参数和基础属性。
         </p>
         <p>
-          拖动旋转，滚轮缩放，右键拖动平移。触屏支持单指旋转、双指缩放和平移。按 H 隐藏界面，Esc 逐级返回。
+          拖动旋转，右键拖动平移。拆楼后将指针放在要看的设备上，用滚轮拉近，用「恢复当前视角」回到整层。触屏支持单指旋转、双指缩放和平移。按
+          H 隐藏界面，Esc 逐级返回。
         </p>
         <p>
           打开「运行参数」调节工况，点击「定位」查看设备。巡检时用 WASD、方向键或屏幕方向键移动，按住 Shift
@@ -582,7 +717,7 @@ watch(
         <p>
           模型依据 2020
           年航拍、总平面与验收报告复原。设备细节和周边景观含推测。为便于观察叶轮，模型中增设了地下步道，实际廊道层高程为
-          −8.30 m。参数在本地计算，未接入现场控制或监测系统。
+          −8.30 m。运行参数、设备工单及趋势均由本地数据生成，未接入现场系统。
         </p>
       </section>
     </div>

@@ -1,5 +1,6 @@
 import { buildings, floorLift, liftedMeshes, type Building } from './floors'
 import { nearPlane } from './depth'
+import { surfaceZoom, detailNear, wheelFactor } from './zoom'
 import { walker, type Walk } from './patrol'
 import { interior } from './interior'
 import { gallery } from './gallery'
@@ -142,9 +143,11 @@ export async function start(
   controls.zoomToCursor = true
   controls.screenSpacePanning = false
   controls.maxTargetRadius = 365
+  const dolly = surfaceZoom(camera, scene, controls)
   let transition: { from: T.Vector3; center: T.Vector3; end: T.Vector3; to: T.Vector3; t: number } | null =
     null
   controls.addEventListener('start', () => {
+    dolly.reset()
     transition = null
   })
   let current: View = 'home'
@@ -161,6 +164,7 @@ export async function start(
   let snapFrame = true
   let cameraRole: 'preset' | 'detail' | 'side' = 'preset'
   const raised = liftedMeshes()
+  let openPump = false
   const lift = floorLift((id, floor, gap) => {
     const boundary = buildings[id].floors[floor].boundary
     const roof = !Number.isFinite(boundary)
@@ -173,7 +177,8 @@ export async function start(
           ...works.splitPump(slab, boundary),
           ...machine.splitPump(slab, boundary),
         ])
-        water.exposePump(slab > 0, boundary)
+        openPump = slab > 0
+        water.exposePump(openPump, boundary)
         break
       case 'gate':
         raised.select(id, floor, gap, [
@@ -194,6 +199,7 @@ export async function start(
   })
   function split(id: Building, floor: number, gap: number, manual = false) {
     if (walk.zone >= 0) return
+    dolly.reset()
     const refocus =
       id !== splitView ||
       floor !== selectedFloor ||
@@ -236,6 +242,7 @@ export async function start(
   }
 
   function inspect(zone: number, station = 0) {
+    dolly.reset()
     if (zone < 0) {
       if (!bookmark) return
       person.jump(-1)
@@ -290,6 +297,7 @@ export async function start(
   }
   function flyTo(eye: readonly number[], target: readonly number[], immediate = false) {
     if (walk.zone >= 0) return
+    dolly.reset()
     cameraRole = 'detail'
     const end = new T.Vector3().fromArray(eye),
       to = new T.Vector3().fromArray(target)
@@ -328,16 +336,63 @@ export async function start(
     stationVisibility()
     aimPreset(immediate)
   }
-  function zoom(factor: number) {
+  function localView() {
+    return (
+      walk.zone < 0 && (splitView !== undefined || cameraRole === 'detail' || s.cut || current === 'drum')
+    )
+  }
+
+  function lowLimit(point: T.Vector3) {
+    const inPit = openPump && point.x > -3.9 && point.x < 63.6 && point.z > -17 && point.z < 21.8
+    if (inPit || s.cut) return -8.2
+    return Math.max(s.level, s.tail) + (localView() ? 0.17 : 1)
+  }
+
+  // OrbitControls 默认滚轮只在旧目标标高求交。拆层时用鼠标射线
+  // 命中的实际深度作为臂长，避免焦点悬在楼板之上或落到后方。
+  const pointer = new T.Vector2()
+  function zoom(factor: number, ndc?: T.Vector2) {
     if (walk.zone >= 0) return
     transition = null
+    if (localView()) {
+      stopDamping()
+      const projection = camera.projectionMatrix.elements
+      dolly.apply(ndc ?? pointer.set(-projection[8], -projection[9]), factor, lowLimit)
+      return
+    }
     camera.position.sub(controls.target).multiplyScalar(factor).add(controls.target)
     controls.update()
+  }
+
+  function wheel(event: WheelEvent) {
+    if (
+      !localView() ||
+      !controls.enabled ||
+      !controls.enableZoom ||
+      event.ctrlKey ||
+      event.buttons ||
+      !event.deltaY
+    )
+      return
+    if (
+      event.target !== canvas &&
+      !(event.target instanceof Element && event.target.closest('.device-marker'))
+    )
+      return
+    event.preventDefault()
+    event.stopPropagation()
+    const rect = canvas.getBoundingClientRect()
+    pointer.set(
+      (2 * (event.clientX - rect.left)) / rect.width - 1,
+      1 - (2 * (event.clientY - rect.top)) / rect.height,
+    )
+    zoom(wheelFactor(event.deltaY, event.deltaMode), pointer)
   }
 
   // DOM 尺寸只在布局变化时读取。三维画布仍然占满屏幕，不裁剪面板下的景物。
   type Box = { left: number; right: number; top: number; bottom: number }
   const root = canvas.closest('main') ?? canvas.parentElement!
+  root.addEventListener('wheel', wheel, { capture: true, passive: false })
   const pins = Array.from(root.querySelectorAll<HTMLElement>('.pin'))
   const sizes = pins.map((el) => ({ width: Math.max(84, el.innerText.length * 14 + 44), height: 68 }))
   const needle = root.querySelector<HTMLElement>('.needle')!
@@ -346,6 +401,7 @@ export async function start(
     height = 0
   let free: Box = { left: 0, right: 1, top: 0, bottom: 1 }
   let blockers: Box[] = []
+  const surfaces = '.navigator,.tools,header,footer,.nav-toggle,.pad,.hud-left,.hud-right,.hud'
   function measure() {
     const bounds = canvas.getBoundingClientRect()
     const w = canvas.clientWidth,
@@ -362,7 +418,9 @@ export async function start(
     free = { left: 0, right: w, top: 0, bottom: h }
     if (root.classList.contains('clean')) return
     const mobile = getComputedStyle(root).getPropertyValue('--bottom-nav').trim() === '1'
-    for (const el of root.querySelectorAll<HTMLElement>('.navigator,.tools,header,footer,.nav-toggle,.pad')) {
+    for (const el of root.querySelectorAll<HTMLElement>(surfaces)) {
+      // On narrow screens the scroll viewport itself occludes the scene.
+      if (el.matches('.hud-left,.hud-right') && el.closest('.hud')?.clientWidth) continue
       const rect = el.getBoundingClientRect()
       if (!rect.width || !rect.height) continue
       const box = {
@@ -372,11 +430,22 @@ export async function start(
         bottom: rect.bottom - bounds.top,
       }
       blockers.push(box)
-      if (el.matches('.navigator') || (mobile && el.matches('.nav-toggle'))) {
+      if (el.matches('.hud')) {
+        if (rect.width > w * 0.9) free.bottom = Math.min(free.bottom, box.top - 4)
+        else if (rect.height > h * 0.5) free.left = box.right
+      } else if (el.matches('.hud-left,.hud-right')) {
+        // Leave context under the tinted edges while keeping markers between both charts.
+        free.left = Math.max(free.left, rect.width * 0.92)
+        free.right = Math.min(free.right, w - rect.width * 0.92)
+      } else if (el.matches('.navigator') || (mobile && el.matches('.nav-toggle'))) {
         if (mobile) free.bottom = Math.min(free.bottom, box.top - 9)
         else free.left = Math.max(free.left, box.right + 9)
-      } else if (el.matches('.tools') && rect.width < w * 0.35) {
-        free.right = Math.min(free.right, box.left - 7)
+      } else if (el.matches('.tools') && root.classList.contains('dashboard')) {
+        if (box.top > h * 0.8) free.bottom = Math.min(free.bottom, box.top - 4)
+        else free.right = Math.min(free.right, box.left - 4)
+      } else if (el.matches('.tools')) {
+        if (rect.width < w * 0.35) free.right = Math.min(free.right, box.left - 7)
+        else if (mobile) free.top = Math.max(free.top, box.bottom + 3)
       } else if (el.matches('header')) free.top = box.bottom + 6
       else if (el.matches('footer')) free.bottom = Math.min(free.bottom, box.top - 8)
     }
@@ -397,8 +466,7 @@ export async function start(
   function bindLayout() {
     observer.disconnect()
     observer.observe(canvas)
-    for (const el of root.querySelectorAll('.navigator,.tools,header,footer,.nav-toggle,.pad,.pin'))
-      observer.observe(el)
+    for (const el of root.querySelectorAll(surfaces + ',.pin')) observer.observe(el)
     measure()
   }
   const changes = new MutationObserver(bindLayout)
@@ -417,7 +485,7 @@ export async function start(
       p.fromArray(locations[i].pos).project(camera)
       const x = (p.x + 1) * width * 0.5,
         y = (1 - p.y) * height * 0.5
-      const half = sizes[i].width / 2 + 7
+      const half = sizes[i].width / 2 + (width < 410 ? 3 : 7)
       const box = { left: x - half, right: x + half, top: y - sizes[i].height - 6, bottom: y + 10 }
       const hidden =
         p.z > 1 ||
@@ -470,7 +538,15 @@ export async function start(
     const x = (width - free.left - free.right) / 2
     // 侧视时，抬升高度变化一半即为剖面中点的移动量。跟踪投影中心，
     // 不强制重置用户调整过的视角或距离。
-    const dy = side ? ((side.height - gap) * 0.5) / Math.max(35, controls.getDistance()) : 0
+    // 以预设侧视距离计算补偿，不让滚轮改变光轴在屏幕上的位置。
+    const dy = side
+      ? ((side.height - gap) * 0.5) /
+        Math.hypot(
+          side.side.eye[0] - side.side.target[0],
+          side.side.eye[1] - side.side.target[1],
+          side.side.eye[2] - side.side.target[2],
+        )
+      : 0
     const y = (height - free.top - free.bottom) / 2 + (dy * height * zoom) / (2 * Math.tan(Math.PI / 9))
     const k = snapFrame ? 1 : 1 - Math.exp(-elapsed * 13)
     const approach = (a: number, b: number, tol: number) => (Math.abs(a - b) < tol ? b : a + (b - a) * k)
@@ -510,16 +586,10 @@ export async function start(
       person.tick(elapsed)
       fill.position.set(walk.x + 1, walk.y + (walk.zone === 1 ? 4 : 6.8), walk.z - 1)
     } else controls.update()
-    const insidePump =
-      splitView === 'house' &&
-      selectedFloor > 0 &&
-      gap > 0 &&
-      camera.position.x > -3.9 &&
-      camera.position.x < 63.6 &&
-      camera.position.z > -17 &&
-      camera.position.z < 21.8
-    if (!s.cut && !insidePump && camera.position.y < Math.max(s.level, s.tail) + 1)
-      camera.position.y = Math.max(s.level, s.tail) + 1
+    if (walk.zone < 0) {
+      if (!localView() && !transition) controls.minDistance = 2.2
+      camera.position.y = Math.max(camera.position.y, lowLimit(camera.position))
+    }
     const distance = controls.getDistance()
     let coverBlocksView = false
     if (gap > 0) {
@@ -529,7 +599,8 @@ export async function start(
       coverBlocksView = hide < 0.42
       if (raised.reveal(1 - hide * Math.min(1, gap))) water.invalidate()
     }
-    const near = nearPlane(camera.position.y - gap, camera.position.x, distance, walk.zone >= 0)
+    const normal = nearPlane(camera.position.y - gap, camera.position.x, distance, walk.zone >= 0)
+    const near = localView() ? detailNear(distance, normal) : normal
     if (camera.near !== near) {
       camera.near = near
       camera.updateProjectionMatrix()
@@ -559,6 +630,7 @@ export async function start(
     inspect,
     person,
     dispose() {
+      root.removeEventListener('wheel', wheel, true)
       raised.dispose()
       person.dispose()
       renderer.setAnimationLoop(null)

@@ -117,56 +117,11 @@ footer,
 }
 header {
   position: absolute;
-  left: var(--gap);
-  right: var(--gap);
-  justify-content: space-between;
-  top: 25px;
-  text-shadow: 0 1px 8px #09203966;
-}
-.brand {
-  gap: 13px;
-}
-.brand-icon {
-  width: 46px;
-  filter: drop-shadow(0 2px 6px #12395766);
 }
 h1 {
-  font-weight: 600;
-  font-size: 26px;
-  letter-spacing: 3px;
   margin: 0;
-  line-height: 1.22;
 }
-.en {
-  font-family: Arial, sans-serif;
-  font-size: 9px;
-  font-weight: 600;
-  letter-spacing: 1px;
-  margin-top: 4px;
-  color: #e2f1ff;
-}
-.subtitle {
-  font-size: 16px;
-  font-weight: 500;
-  letter-spacing: 1.4px;
-  border-left: 1px solid #ffffff70;
-  padding-left: 20px;
-  margin-left: 5px;
-}
-.status {
-  gap: 20px;
-}
-time {
-  font:
-    500 14px Arial,
-    sans-serif;
-  letter-spacing: 0.6px;
-}
-time b {
-  font-size: 16px;
-  margin-left: 5px;
-  font-weight: 500;
-}
+
 .plate {
   background: var(--glass);
   border: var(--border);
@@ -288,49 +243,11 @@ time b {
   filter: drop-shadow(0 2px 4px #00152745);
   background: none !important;
 }
+/* The overlap test needs the current label size even while the camera has it occluded. */
 .pin[hidden] {
-  display: none;
-}
-.pin span {
   display: flex;
-  align-items: center;
-  gap: 6px;
-  background: #03253cbe;
-  border: 1px solid #9aefff8c;
-  font-size: 13px;
-  font-weight: 500;
-  padding: 5px 8px 5px 13px;
-  letter-spacing: 0.6px;
-  border-radius: 7px;
-}
-.pin.linked span,
-.pin:hover span {
-  background: #167de9;
-}
-.pin svg {
-  width: 14px;
-  height: 14px;
-  color: #a1dfff;
-}
-.pin i {
-  width: 1px;
-  height: 35px;
-  background: #f9fcff;
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-}
-.pin i:after {
-  content: '';
-  display: block;
-  flex: none;
-  width: 7px;
-  height: 7px;
-  background: #00bccf;
-  border-radius: 100%;
-  border: 2px solid white;
-  box-shadow: 0 0 0 5px #36eaff48;
-  transform: translateY(50%);
+  visibility: hidden;
+  pointer-events: none;
 }
 .chosen,
 .tune {
@@ -467,11 +384,11 @@ input[type='range']::-webkit-slider-thumb {
   place-items: center;
   z-index: 4;
 }
-section {
+.backdrop section {
   max-width: min(410px, 90vw);
   padding: 6px 8px;
 }
-section p {
+.backdrop section p {
   margin: 0 18px 18px;
 }
 .loading {
@@ -992,8 +909,7 @@ footer::after {
   animation-duration: 9s;
   animation-direction: reverse;
 }
-.dock-heading::after,
-header::after {
+.dock-heading::after {
   content: '';
   position: absolute;
   bottom: -1px;
@@ -1003,19 +919,6 @@ header::after {
   width: 100%;
   pointer-events: none;
 }
-header::after {
-  bottom: -14px;
-  background: linear-gradient(
-    90deg,
-    transparent,
-    #6ee7ff7d 3%,
-    #2dc9fb42 26%,
-    transparent 60%,
-    #9ae7ff42 95%,
-    transparent
-  );
-}
-.brand-icon,
 .point-icon,
 .section-title > svg,
 .dock-heading > svg,
@@ -1036,26 +939,6 @@ header::after {
 }
 .navigator button:focus-visible {
   outline-offset: -2px;
-}
-.pin span {
-  backdrop-filter: blur(7px);
-  background: linear-gradient(130deg, #0a4261dc, #011c30d6);
-  box-shadow:
-    inset 0 1px 0 #99fbff22,
-    inset 0 -2px #20d3ff5e;
-}
-.pin.linked span,
-.pin:hover span {
-  background: #037aab;
-  border-color: var(--accent);
-}
-.pin i {
-  background: linear-gradient(white, #61f8ff);
-}
-.pin i::after {
-  box-shadow:
-    0 0 0 4px #04adca5c,
-    0 0 16px #39faff;
 }
 .point-list .point-icon {
   color: #80ecff;
@@ -1087,8 +970,7 @@ header::after {
   text-shadow: 0 0 14px #58eaff5c;
   letter-spacing: 0.4px;
 }
-.running i,
-.pin i::after {
+.running i {
   animation: pulse 2.8s ease-in-out infinite;
 }
 .running.paused i {
@@ -1103,8 +985,7 @@ header::after {
   .navigator::after,
   footer::after,
   .nav-toggle::after,
-  .running i,
-  .pin i::after {
+  .running i {
     animation: none;
   }
 }
@@ -1112,9 +993,6 @@ header::after {
   :root {
     --gap: 16px;
     --dock: 278px;
-  }
-  .subtitle {
-    display: none;
   }
   .readings svg {
     display: none;
@@ -1155,42 +1033,6 @@ header::after {
 @media (max-width: 760px), (max-height: 580px) {
   :root {
     --gap: 12px;
-  }
-  header {
-    top: 14px;
-  }
-  .brand {
-    gap: 9px;
-  }
-  .brand-icon {
-    width: 34px;
-  }
-  h1 {
-    font-size: 20px;
-    letter-spacing: 2px;
-  }
-  .status {
-    gap: 8px;
-  }
-  .running {
-    padding: 6px 10px;
-    gap: 6px;
-    font-size: 12px;
-  }
-  .quiet {
-    padding: 4px;
-  }
-  .en {
-    font-size: 8px;
-    letter-spacing: 0.3px;
-    margin-top: 2px;
-  }
-  .pin span {
-    font-size: 12px;
-    padding: 4px 7px;
-  }
-  .pin i {
-    height: 20px;
   }
   .tools {
     gap: 7px;
@@ -1428,7 +1270,6 @@ header::after {
   .navigator {
     max-height: calc(100% - 74px);
   }
-  .subtitle,
   .status time,
   .tools .compass {
     display: none;
